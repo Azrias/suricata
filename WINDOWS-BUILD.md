@@ -74,6 +74,74 @@ This build uses MSYS2 libpcap for offline PCAP processing. Npcap live capture
 and WinDivert IPS support are not configured. Configuration files and rules
 are not installed.
 
+## Experimental Vectorscan backend
+
+Vectorscan is opt-in. The ordinary build explicitly disables `hs`, preserving
+a reproducible AC/Boyer-Moore fallback even when `libhs` is installed.
+Both variants explicitly disable LZ4 PCAP logging to retain the baseline feature
+set: the Vectorscan prerequisites install LZ4 transitively, and enabling that
+separate feature exposes three Windows multi-file logging crashes even with
+AC/BM selected. This integration does not claim to fix those logging bugs.
+To build the pinned Windows-capable Vectorscan revision and enable it:
+
+```bash
+pacman -S --needed mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
+    mingw-w64-ucrt-x86_64-boost mingw-w64-ucrt-x86_64-ragel
+bash scripts/build-vectorscan-windows.sh
+bash scripts/build-windows.sh --vectorscan
+bash scripts/verify-vectorscan-windows.sh
+bash scripts/verify-windows.sh
+```
+
+The dependency lives entirely under `.build-tmp/vectorscan-{src,build,install}`;
+it is not installed into `/ucrt64`. Source is pinned to
+`c039c145649bd1f21d62b09974de506a5e5816c6`, rather than a moving branch or
+the pre-port 5.4.13 release tag. The library still reports version 5.4.13;
+the commit and build options in `build-metadata.txt` identify the actual build.
+Both build scripts accept a final parallel-job count (default 8).
+
+This configuration is Release, fixed SSE4.2, without host-native tuning, AVX2,
+AVX512, or fat runtime. Do not distribute it to CPUs lacking SSE4.2. Shared and
+static libraries are built so the dependency's public/internal unit suites can
+run; Suricata links the shared library. Its import library requests `hs.dll`,
+although the pinned CMake install emits `libhs.dll`, so the dependency script
+installs a copy with the required name. Packaging follows imports into this
+isolated prefix and `/ucrt64/bin`, and retains the upstream BSD/third-party
+notices and dependency build metadata under `windows-install/share/licenses/`.
+
+Confirm `Hyperscan support: yes` in `--build-info`. The backend retains the
+upstream name `hs`; both MPM and SPM select it for `auto` on a valid platform.
+Explicit configuration uses `mpm-algo: hs` and `spm-algo: hs`. PCRE2 remains
+enabled and is not replaced by Vectorscan.
+
+`verify-vectorscan-windows.sh --library-only` tests the dependency before building
+Suricata. The complete form also runs the engine's HS-specific tests. Upstream
+excludes two #417 regex regressions on MinGW; the independent C++ probe exercises
+the same expressions and UTF-8 conversion with both text and binary reads.
+It requires the binary-input counts to match upstream expectations and logs the
+text-mode discrepancy, rather than claiming the excluded upstream cases passed.
+Other compile-time Windows exclusions remain outside the executed test totals.
+
+Before the first Vectorscan rebuild, preserve the existing package if comparison
+is desired (the build replaces `windows-install/bin/suricata.exe`). For example,
+copy `windows-install` to `.build-tmp/vectorscan-baseline/windows-install`.
+Then run `python scripts/compare-vectorscan-windows.py` to replay five pinned
+HTTP/HTTP2/TLS/DNS/SMB captures through AC/BM and explicit HS/HS matchers using
+identical rules, with three runs per build and an isolated reusable cache.
+The third HS run corrupts only its own generated cache to check regeneration.
+It compares all non-statistics EVE events, normalizing timestamps, flow IDs,
+capture filenames, and the timing-dependent `timeout`/`shutdown` flow cleanup
+reason (other reasons, actions, states and counters remain checked).
+Output is retained under a fresh
+`.build-tmp/vectorscan-comparison-*` directory. Use `--baseline PATH` to select
+a differently located baseline executable. This is correctness coverage, not
+a representative throughput benchmark or clean-machine certification.
+
+Fallback: `bash scripts/build-windows.sh` rebuilds without Vectorscan. No
+serialized pattern cache should be shared across different library versions
+or platforms. See [integration results](WINDOWS-VECTORSCAN.md) and the
+[original research](VECTORSCAN-RESEARCH.md) for maturity and remaining gates.
+
 ## Editor / LSP setup
 
 The root `compile_commands.json` contains the configured Windows C compiler

@@ -46,7 +46,7 @@ static char *g_hs_ref_info = NULL;
 static int16_t HSCacheConstructFPath(
         const char *dir_path, const char *db_hash, char *out_path, uint16_t out_path_size)
 {
-    char filename[NAME_MAX];
+    char filename[PATH_MAX];
     uint64_t r = snprintf(filename, sizeof(filename), "%s" HS_CACHE_FILE_SUFFIX, db_hash);
     if (r != (uint64_t)(strlen(db_hash) + strlen(HS_CACHE_FILE_SUFFIX)))
         return -1;
@@ -432,10 +432,10 @@ int SCHSCachePruneEvaluate(MpmConfig *mpm_conf, HashTable *inuse_caches)
         if (PathMerge(path, ARRAY_SIZE(path), mpm_conf->cache_dir_path, name) != 0)
             continue;
 
-        struct stat st;
+        SCStat st;
         /* TOCTOU: race window between stat and unlink is acceptable here.
          * On Linux somebody can still modify (use the cache file) between the
-         * fstat and unlink, on Windows (HS not supported there but still relevant)
+         * fstat and unlink, on Windows
          * TOCTOU happens when closing the file descriptor and unlinking the file.
          * Cache mechanism is best-effort and e.g. not pruning or pruning an extra
          * cache file is not problematic.

@@ -652,8 +652,12 @@
     fi
 
   # libhs
+    AC_ARG_ENABLE([hyperscan],
+        AS_HELP_STRING([--disable-hyperscan], [Disable Hyperscan/Vectorscan detection]),
+        [want_hyperscan="$enableval"], [want_hyperscan=auto])
     enable_hyperscan="no"
 
+    AS_IF([test "x$want_hyperscan" != "xno"], [
     # Try pkg-config first:
     PKG_CHECK_MODULES([libhs], libhs,, [with_pkgconfig_libhs=no])
     if test "$with_pkgconfig_libhs" != "no"; then
@@ -689,6 +693,9 @@
             enable_hyperscan="no"
         fi
     fi
+    ])
+    AS_IF([test "x$want_hyperscan" = "xyes" && test "x$enable_hyperscan" != "xyes"],
+        [AC_MSG_ERROR([Hyperscan/Vectorscan requested but unavailable])])
     AS_IF([test "x$enable_hyperscan" = "xyes"], [AC_DEFINE([BUILD_HYPERSCAN], [1], [Intel Hyperscan support enabled])])
 
   # libyaml
@@ -1985,8 +1992,12 @@
 
 
 # Check for lz4
-enable_liblz4="yes"
-AC_CHECK_LIB(lz4, LZ4F_createCompressionContext, , enable_liblz4="no")
+AC_ARG_ENABLE([lz4],
+    AS_HELP_STRING([--disable-lz4], [Disable LZ4 compressed PCAP logging]),
+    [enable_liblz4="$enableval"], [enable_liblz4=yes])
+AS_IF([test "x$enable_liblz4" != "xno"], [
+    AC_CHECK_LIB(lz4, LZ4F_createCompressionContext, , enable_liblz4="no")
+])
 
 if test "$enable_liblz4" = "no"; then
     echo

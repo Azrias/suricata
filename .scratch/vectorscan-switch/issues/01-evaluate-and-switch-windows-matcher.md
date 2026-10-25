@@ -50,17 +50,17 @@ and fallback build without Vectorscan.
 
 ## Acceptance criteria
 
-- [ ] Vectorscan revision, dependencies, build options, CPU ISA, and rebuild
+- [x] Vectorscan revision, dependencies, build options, CPU ISA, and rebuild
   commands are recorded; fixed-ISA/fat-runtime choices match intended hosts.
-- [ ] Library unit-test results include actual failures and skips. Explicitly
+- [x] Library unit-test results include actual failures and skips. Explicitly
   reproduce or explain #417, including its normally disabled cases; disabled
   tests are not counted as passes.
-- [ ] Suricata starts natively, reports `Hyperscan support: yes`, and actually
+- [x] Suricata starts natively, reports `Hyperscan support: yes`, and actually
   uses `hs`; package dependencies are verified without the developer's PATH.
-- [ ] All built-in C tests and applicable suricata-verify tests run, including
+- [x] All built-in C tests and applicable suricata-verify tests run, including
   `hs`-dependent coverage. Compare failures/skips with the preserved baseline;
   explain changes rather than assuming prior counts must remain identical.
-- [ ] Baseline and new builds inspect identical rules and representative PCAPs;
+- [x] Baseline and new builds inspect identical rules and representative PCAPs;
   alert sets and relevant detection outputs agree, with nondeterministic
   timestamps/ordering normalized and every substantive difference investigated.
 - [ ] Exercise cache regeneration, repeated startup, malformed/boundary input,
@@ -68,7 +68,7 @@ and fallback build without Vectorscan.
 - [ ] Measure repeated-run throughput, CPU, peak memory, and cold-start/rule
   compilation time. Record workload and hardware; do not promise a universal
   speedup or use throughput as a substitute for correctness.
-- [ ] Document the default/fallback decision, remaining blockers, and exact
+- [x] Document the default/fallback decision, remaining blockers, and exact
   commands in the Windows build guide and verification workflow.
 
 ## Out of scope
@@ -81,3 +81,26 @@ deployment. Keep all implementation changes on a feature branch; preserve
 ## Comments
 
 2026-10-25: Created at the user's request. Implementation has not started.
+
+2026-10-25: Implementation claimed on `feature/windows-vectorscan`. Preserve
+the baseline package; keep Vectorscan opt-in until the correctness gates pass.
+
+2026-10-25: Opt-in integration builds and runs. See
+[implementation/results](../../../WINDOWS-VECTORSCAN.md). Public/internal
+Vectorscan suites pass (4,150/14,161); Suricata C tests pass (2,648, +29 HS
+cases). Shared-library probe reproduces #417 in text mode and restores both
+expected counts with binary input. Five protocol replays match across three
+runs/build, including warm cache and invalid-cache rebuild. Full verification:
+baseline 2,668/0/287 passed/failed/skipped; final HS build 2,667/0/288, with
+the additional prerequisite skip passing serially (all five probes passed).
+Production-default switch remains pending
+broader workloads, performance/CPU/memory measurements and clean-machine/CPU
+matrix validation; no live reload capability was added.
+
+## Answer
+
+Opt-in integration and correctness validation are delivered in
+`feature/windows-vectorscan`. This broader switching task stays open for the
+unchecked performance/distribution gates; the standard build retains its
+explicit no-HS fallback. LZ4 PCAP logging is disabled in both variants after
+newly detected logging crashes; its diagnosis is separate work.

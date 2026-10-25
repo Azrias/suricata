@@ -3,6 +3,9 @@
 Research date: 2026-10-25. Scope: primary-source research and inspection of this
 Suricata checkout, not a Vectorscan installation, build, or performance test.
 
+Follow-up: [implemented Windows integration and test results](WINDOWS-VECTORSCAN.md).
+The historical research below describes the state before that implementation.
+
 ## Bottom line
 
 **Yes: native Windows MSYS2 UCRT64 support is now merged into Vectorscan.**

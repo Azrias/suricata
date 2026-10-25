@@ -29,6 +29,8 @@ PATH="$system_path" "$exe" --build-info > .build-tmp/build-info-tests.log 2>&1
 tail -n 5 .build-tmp/unit-tests.log
 # The upstream runner discovers src/suricata.exe; require the real packaged binary.
 cmp src/suricata.exe "$exe"
+# The runner launches the src copy; make the packaged, isolated DLLs visible.
+export PATH="$PWD/windows-install/bin:$PATH"
 : "${SURICATASC:=$(cygpath -m "$PWD/rust/target/release/suricatasc.exe")}"
 export SURICATASC
 PYTHONDONTWRITEBYTECODE=1 python -u suricata-verify/run.py -q --debug-failed "$@" \

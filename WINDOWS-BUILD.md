@@ -70,6 +70,10 @@ Rust workspace test target (`make -C rust check`). At this commit that target
 fails to link on Windows due to unresolved C FFI symbols; its failure is
 reported, not suppressed. The default checks passed all 2,619 built-in C tests.
 
+See [Rust test-linking findings](WINDOWS-RUST-TESTS.md) for this limitation and
+[the skipped-test reference](SKIPPED-TESTS.md) for the earlier Windows run's
+skip categories. Historical counts are not targets for a fresh verification run.
+
 This build uses MSYS2 libpcap for offline PCAP processing. Npcap live capture
 and WinDivert IPS support are not configured. Configuration files and rules
 are not installed.
@@ -125,8 +129,9 @@ Other compile-time Windows exclusions remain outside the executed test totals.
 Before the first Vectorscan rebuild, preserve the existing package if comparison
 is desired (the build replaces `windows-install/bin/suricata.exe`). For example,
 copy `windows-install` to `.build-tmp/vectorscan-baseline/windows-install`.
-Then run `python scripts/compare-vectorscan-windows.py` to replay five pinned
-HTTP/HTTP2/TLS/DNS/SMB captures through AC/BM and explicit HS/HS matchers using
+Then run `python scripts/compare-vectorscan-windows.py --include-boundary` to replay nine pinned
+captures (HTTP/HTTP2/TLS/DNS/SMB plus malformed DNS, truncated MQTT/HTTP, and
+overlapping TCP) through AC/BM and explicit HS/HS matchers using
 identical rules, with three runs per build and an isolated reusable cache.
 The third HS run corrupts only its own generated cache to check regeneration.
 It compares all non-statistics EVE events, normalizing timestamps, flow IDs,
@@ -137,10 +142,16 @@ Output is retained under a fresh
 a differently located baseline executable. This is correctness coverage, not
 a representative throughput benchmark or clean-machine certification.
 
+For bounded startup/replay CPU and memory measurements, run
+`python scripts/benchmark-vectorscan-windows.py --help` to inspect the workload,
+baseline, and repeat options, then `python scripts/benchmark-vectorscan-windows.py`.
+The default workload is synthetic; results under
+`.build-tmp/vectorscan-benchmark-*` do not establish production throughput.
+
 Fallback: `bash scripts/build-windows.sh` rebuilds without Vectorscan. No
 serialized pattern cache should be shared across different library versions
-or platforms. See [integration results](WINDOWS-VECTORSCAN.md) and the
-[original research](VECTORSCAN-RESEARCH.md) for maturity and remaining gates.
+or platforms. See [integration results](docs/archive/research-2026-10/WINDOWS-VECTORSCAN.md) and the
+[original research](docs/archive/research-2026-10/VECTORSCAN-RESEARCH.md) for maturity and remaining gates.
 
 ## Editor / LSP setup
 

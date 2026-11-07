@@ -10,6 +10,13 @@ developed by the [OISF](https://oisf.net) and the Suricata community.
 
 ## Resources
 
+Local Windows development: [build and verification](WINDOWS-BUILD.md),
+[skipped-test reference](SKIPPED-TESTS.md),
+[Rust test-linking findings](WINDOWS-RUST-TESTS.md), and
+[upstream reporting](UPSTREAM-RESOURCES.md).
+The previous research phase is closed out in the
+[October 2026 research archive](docs/archive/research-2026-10/README.md).
+
 - [Home Page](https://suricata.io)
 - [Bug Tracker](https://redmine.openinfosecfoundation.org/projects/suricata)
 - [User Guide](https://docs.suricata.io)

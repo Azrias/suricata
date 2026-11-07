@@ -7,7 +7,7 @@ Status: working opt-in integration; not a production-default change.
 
 The existing Suricata `hs` MPM/SPM backends now build against an isolated,
 pinned Vectorscan dependency. No matching-engine rewrite or PCRE2 replacement
-was needed. See [build and verification commands](WINDOWS-BUILD.md#experimental-vectorscan-backend).
+was needed. See [build and verification commands](../../../WINDOWS-BUILD.md#experimental-vectorscan-backend).
 
 - Source: VectorCamp/Vectorscan
   `c039c145649bd1f21d62b09974de506a5e5816c6` (Windows UCRT64 merge).
@@ -112,6 +112,61 @@ identical packet bytes. It does not certify all matching behavior, revive all
 excluded tests, or mean upstream has accepted a fix. The dependency source is
 left untouched, and no issue/comment/PR was submitted.
 
+## Bounded performance measurement
+
+`C:/msys64/ucrt64/bin/python.exe scripts/benchmark-vectorscan-windows.py`
+completed on 2026-10-25 with five samples per variant/mode. The host is the
+Ryzen 7 5800X above (16 logical CPUs), Windows 11 build 26100. The input is
+`suricata-verify/tests/bug-2482-01/proxyCONNECT_443.pcap`: 13,675 packets,
+11,414,474 captured bytes. Rules are 1,024 deterministic random 16-byte TCP
+content patterns (seed 20261025), a synthetic rejection workload. This does
+not model a representative production ruleset.
+
+All variants use single runmode, checksum checking disabled, statistics and
+event outputs disabled, and explicit matcher selection. A real replay primes
+each variant before timing warm `-T` configuration checks and full replays;
+sample order rotates. AC has no HS pattern cache. Each measured HS replay
+reports one loaded cache group, zero newly saved groups, and one total group.
+Cache hashes and modification times stay unchanged for every warm sample.
+The script records binary/input hashes, commands, configuration, host details,
+raw samples and median/min/max in `results.json`.
+
+Replay results below are median (minimum–maximum); memory is MiB:
+
+| Variant | Wall seconds | Process CPU seconds | Observed peak working set |
+| --- | --- | --- | --- |
+| Preserved baseline AC/BM | 0.746 (0.738–0.822) | 0.156 (0.141–0.188) | 62.2 (61.9–62.2) |
+| Current executable AC/BM | 0.746 (0.737–0.760) | 0.141 (0.141–0.156) | 63.8 (63.8–63.9) |
+| Current executable HS/HS | 0.749 (0.746–0.758) | 0.172 (0.156–0.203) | 50.1 (49.8–50.1) |
+
+Warm configuration wall-time medians are respectively 0.119, 0.127 and
+0.138 seconds. Single empty-pattern-cache configuration observations are
+0.127, 0.119 and 0.158 seconds; these are not repeated cold-start estimates.
+Filesystem caches are warm, and this is not a clean-machine experiment.
+Whole-process wall time includes startup/shutdown and up to one polling
+interval (10 ms plus scheduling delay); it is not sustained packet-processing
+throughput. CPU uses Windows process kernel/user accounting; short samples
+have coarse increments. Memory polls the OS working-set high-water counter,
+so a peak after the last successful poll can be missed. No affinity, thermal,
+background-load or filesystem-cache controls are imposed.
+
+This workload shows similar wall time and a smaller observed HS working set;
+it provides no evidence of a general speedup or lower CPU use. Representative
+user rules/traffic and longer runs are needed for deployment conclusions.
+
+The original cache assertion failed because the default console sink filters
+Perf messages even with `-vv`. Explicit console `level: perf` fixes the
+one-rule reproduction and full benchmark while statistics remain disabled;
+enabling statistics alone did not fix it. The harness requires all cacheable
+groups loaded and none newly saved, rather than accepting any cache file as
+proof of reuse. `-T` alone does not save a newly compiled database.
+
+Evidence: `.build-tmp/vectorscan-benchmark-20261025T180650439150Z/`.
+The restricted process environment stalled the baseline before rule loading;
+that attempt timed out and is excluded. The completed run used ordinary native
+execution outside that restricted environment. Earlier uncached measurements
+and runs stopped by the cache assertion are excluded as well.
+
 ## Evidence and remaining limits
 
 Local evidence:
@@ -130,7 +185,7 @@ Local evidence:
   HTTP logs explicitly show cache loaded/new counts of 0/1, 1/0, then 0/1.
 
 Still unvalidated: fat-runtime and CPU-dispatch matrix, unsupported compilers
-and architectures, representative throughput/CPU/peak-memory benchmarks, a
+and architectures, representative production throughput/CPU/memory benchmarks, a
 separately provisioned clean machine, live Npcap/WinDivert traffic, and live
 ruleset reload. This baseline has no Windows reload-control implementation;
 repeated offline startup/cache reuse is not live rule reload. Existing Rust

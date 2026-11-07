@@ -168,7 +168,7 @@ The developer guide documents a native `SCPluginRegister` entry point and YAML
 plugin paths, and an app-layer Rust example. It warns against passing non-`repr(C)`
 Rust layouts such as JsonBuilder across the boundary; use opaque-pointer C APIs.
 Thus “Rust plugins exist” must not be confused with “arbitrary Rust crate versions
-can share Rust-native data layouts safely.” [Current checkout developer guide](doc/userguide/devguide/libsuricata/index.rst)
+can share Rust-native data layouts safely.” [Current checkout developer guide](../../../doc/userguide/devguide/libsuricata/index.rst)
 
 ### nDPI: active compatibility work, not yet new-version support in main
 

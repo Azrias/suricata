@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 Type: task
-Workflow: open
+Workflow: claimed
 Created: 2026-10-25
 
 ## Goal
@@ -14,7 +14,7 @@ and fallback build without Vectorscan.
 
 ## Context and sources
 
-- [Research and proposed evaluation](../../../VECTORSCAN-RESEARCH.md).
+- [Research and proposed evaluation](../../VECTORSCAN-RESEARCH.md).
 - Current baseline: Suricata `e16087fab`, packaged by
   `scripts/build-windows.sh`; `--build-info` reports `Hyperscan support: no`.
 - [Vectorscan Windows port #414](https://github.com/VectorCamp/vectorscan/pull/414)
@@ -86,7 +86,7 @@ deployment. Keep all implementation changes on a feature branch; preserve
 the baseline package; keep Vectorscan opt-in until the correctness gates pass.
 
 2026-10-25: Opt-in integration builds and runs. See
-[implementation/results](../../../WINDOWS-VECTORSCAN.md). Public/internal
+[implementation/results](../../WINDOWS-VECTORSCAN.md). Public/internal
 Vectorscan suites pass (4,150/14,161); Suricata C tests pass (2,648, +29 HS
 cases). Shared-library probe reproduces #417 in text mode and restores both
 expected counts with binary input. Five protocol replays match across three
@@ -104,3 +104,21 @@ Opt-in integration and correctness validation are delivered in
 unchecked performance/distribution gates; the standard build retains its
 explicit no-HS fallback. LZ4 PCAP logging is disabled in both variants after
 newly detected logging crashes; its diagnosis is separate work.
+
+2026-10-25: Resumed Vectorscan validation at the user's request. LZ4 findings
+are preserved in `WINDOWS-LZ4-FINDINGS.md`; no LZ4 fix is in scope. Next:
+controlled startup/replay CPU/memory measurements, without claiming production
+representativeness or changing the opt-in default.
+
+2026-10-25: Bounded benchmark completed (five repeats, 1,024 synthetic content
+rules, 13,675 packets); full method/ranges are in `WINDOWS-VECTORSCAN.md`.
+The cache assertion was a console Perf filtering issue, reproduced with one
+rule and fixed by explicitly configuring the console level. Statistics remain
+disabled. Every measured HS replay loads all cacheable groups with zero new
+saves; cache hashes/mtimes remain unchanged. Median replay wall seconds for
+baseline AC, current AC and HS: 0.746/0.746/0.749; process CPU seconds:
+0.156/0.141/0.172; observed peak working-set MiB: 62.2/63.8/50.1.
+No general speedup or CPU reduction established. Representative production
+measurements remain pending; single cold configuration observations are not
+repeated cold-start estimates. Evidence:
+`.build-tmp/vectorscan-benchmark-20261025T180650439150Z/`.

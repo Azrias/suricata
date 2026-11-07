@@ -3,8 +3,8 @@
 ## Notes
 
 - [Implementation task](issues/01-evaluate-and-switch-windows-matcher.md).
-- [Build instructions](../../WINDOWS-BUILD.md#experimental-vectorscan-backend).
-- [Integration evidence and limits](../../WINDOWS-VECTORSCAN.md).
+- [Build instructions](../../../../WINDOWS-BUILD.md#experimental-vectorscan-backend).
+- [Integration evidence and limits](../WINDOWS-VECTORSCAN.md).
 
 ## Decisions-so-far
 

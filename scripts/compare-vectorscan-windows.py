@@ -31,6 +31,8 @@ def main():
     parser.add_argument("--baseline", type=Path, default=base / ".build-tmp/vectorscan-baseline/windows-install/bin/suricata.exe")
     parser.add_argument("--candidate", type=Path, default=base / "windows-install/bin/suricata.exe")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--include-boundary", action="store_true",
+                        help="Also compare malformed/truncated/overlapping protocol inputs")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
@@ -43,6 +45,13 @@ def main():
         ("dns", "dns-eve-v2-udp-nxdomain-soa/dns-udp-nxdomain-soa.pcap", None),
         ("smb", "smb2-01/smb2-peter.pcap", None),
     ]
+    if args.include_boundary:
+        fixtures.extend([
+            ("dns-malformed", "dns-udp-junkrequest-first/input.pcap", None),
+            ("mqtt-truncated", "mqtt-frames-truncated/input.pcap", "mqtt-frames-truncated/test.rules"),
+            ("http-truncated", "http-mime-truncated/input.pcap", None),
+            ("tcp-overlap", "eve-overlap-payload-01/tcp-overlap.pcap", "eve-overlap-payload-01/tcp-overlap.rules"),
+        ])
     # Generated test input, not a production ruleset.
     generic_rules = out / "generic.rules"
     generic_rules.write_text('alert ip any any -> any any (msg:"parity"; sid:9990001;)\n', encoding="utf-8")

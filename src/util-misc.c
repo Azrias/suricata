@@ -207,31 +207,21 @@ int ParseSizeStringU64(const char *size, uint64_t *res)
 void ShortenString(const char *input,
     char *output, size_t output_size, char c)
 {
-    if (output_size == 0)
+    if (output_size < 4)
         return;
 
     const size_t str_len = strlen(input);
-    size_t half = (output_size - 1) / 2;
-
-    /* If the output size is an even number */
-    if (half * 2 == (output_size - 1)) {
-        half = half - 1;
-    }
-    DEBUG_VALIDATE_BUG_ON(half > output_size);
-    if (half == 0 || half > output_size)
+    if (str_len < output_size) {
+        memcpy(output, input, str_len + 1);
         return;
+    }
 
-    /* Add the first half to the new string */
-    snprintf(output, half+1, "%s", input);
-
-    const size_t second_half_len = (output_size - 1) - half - 1;
-
-    /* Add space and the separator character */
-    const char *second_half_start = input + (str_len - second_half_len);
-
-    size_t remaining_size = output_size - half;
-
-    snprintf(output + half, remaining_size, "%c%s", c, second_half_start);
+    /* Reserve the separator and terminator, giving any extra byte to the suffix. */
+    const size_t prefix_len = (output_size - 2) / 2;
+    const size_t suffix_len = output_size - 2 - prefix_len;
+    memcpy(output, input, prefix_len);
+    output[prefix_len] = c;
+    memcpy(output + prefix_len + 1, input + str_len - suffix_len, suffix_len + 1);
 }
 
 /*********************************Unittests********************************/
@@ -830,6 +820,11 @@ static int UtilMiscShortenStringTest01(void)
     expected = "a~z";
     ShortenString(original, buffer, 4, sep);
     FAIL_IF_NOT(strcmp(buffer, expected) == 0);
+
+    ShortenString("abc", buffer, 4, sep);
+    FAIL_IF_NOT(strcmp(buffer, "abc") == 0);
+    ShortenString("a", buffer, sizeof(buffer), sep);
+    FAIL_IF_NOT(strcmp(buffer, "a") == 0);
 
     memset(buffer, 0, sizeof(buffer));
     expected = "";

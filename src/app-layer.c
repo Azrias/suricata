@@ -79,6 +79,9 @@ struct AppLayerThreadCtx_ {
 #define FLOW_PROTO_CHANGE_MAX_DEPTH 4096
 
 #define MAX_COUNTER_SIZE 64
+/* Allow the longest policy suffix in addition to the base counter name. */
+#define MAX_EPS_COUNTER_SIZE (MAX_COUNTER_SIZE + sizeof(".exception_policy.drop_packet") - 1)
+
 typedef struct AppLayerCounterNames_ {
     char name[MAX_COUNTER_SIZE];
     char tx_name[MAX_COUNTER_SIZE];
@@ -86,7 +89,7 @@ typedef struct AppLayerCounterNames_ {
     char parser_error[MAX_COUNTER_SIZE];
     char internal_error[MAX_COUNTER_SIZE];
     char alloc_error[MAX_COUNTER_SIZE];
-    char eps_name[EXCEPTION_POLICY_MAX][MAX_COUNTER_SIZE];
+    char eps_name[EXCEPTION_POLICY_MAX][MAX_EPS_COUNTER_SIZE];
 } AppLayerCounterNames;
 
 typedef struct AppLayerCounters_ {
@@ -1246,11 +1249,9 @@ void AppLayerSetupCounters(void)
                 const char *tx_str = "app_layer.tx.";
                 const char *alproto_raw = AppLayerGetProtoName(alproto);
                 char alproto_str[32];
-                for (size_t i = 0; i < 32; i++) {
-                    alproto_str[i] = alproto_raw[i];
-                    if (alproto_str[i] == 0) {
-                        break;
-                    } else if (alproto_str[i] == '-') {
+                strlcpy(alproto_str, alproto_raw, sizeof(alproto_str));
+                for (size_t i = 0; alproto_str[i] != '\0'; i++) {
+                    if (alproto_str[i] == '-') {
                         alproto_str[i] = '_';
                     }
                 }

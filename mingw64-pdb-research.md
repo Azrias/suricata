@@ -52,6 +52,28 @@ Switching from DWARF 4 to 5 at -O2 saved 3,120,540 bytes in the separate GNU sym
 
 With one warm-up per build and six timed runs each, median end-to-end replay took 651.6 ms at -O2 and 652.9 ms at -O3. Runs alternated in blocks of -O2, -O3, -O3, -O2 using the converted EXEs, single-threaded replay, one DNS rule and EVE logging disabled. The synthetic PCAP held 100,000 DNS query/reply pairs across 4,096 client ports. The timing ranges overlapped. This short workload includes process startup and shutdown and cannot establish general throughput.
 
+### GCC 11.5 compatibility
+
+GCC 11.5.0 is the oldest compiler verified here for DWARF 5 conversion. Earlier versions remain untested. This check used the original Suricata sources, the existing MSYS2 configuration, headers and libraries, and the same Rust 1.89.0 debug and release archives as the GCC 15.2 runs. Only the C objects and final links were rebuilt. GCC 11.5 rejected `-gcodeview`.
+
+Use the [WinLibs x64 POSIX SEH MSVCRT build](https://github.com/brechtsanders/winlibs_mingw/releases/tag/11.5.0posix-12.0.0-msvcrt-r1) in a separate directory. Keep MSYS2 first on PATH for GNU symbol tools. In each fresh configured tree with the corresponding Rust archive, select the compiler explicitly and use the MSYS2 startup objects at link time.
+
+```bash
+cc11=C:/Temp/leafpdb/gcc11/mingw64/bin/gcc.exe
+opt=-O2  # use -O0 in the debug tree
+make -C src CC="$cc11" CFLAGS="$opt -gdwarf-5 -DOS_WIN32 -std=c11" \
+    LDFLAGS="-BC:/msys64/mingw64/lib/" V=1
+```
+
+The test replayed the final link command with `-BC:/msys64/mingw64/lib/`. For both manual DLL and host links below, use `"$cc11" -BC:/msys64/mingw64/lib/ -LC:/msys64/mingw64/lib` in place of `gcc`. Mixing WinLibs startup objects with MSYS2 runtime libraries caused recursion between `atexit` and `_onexit` before main and an unresolved `DllEntryPoint` in the DLL link. The prefix is specific to this mixed installation.
+
+| GCC 11.5 layout | Profiles | GDB with separate symbols | Visual Studio and CDB with PDBs |
+|---|---|---|---|
+| Single EXE | -O0, -O2 | C and Rust | C and Rust |
+| Host EXE and standalone engine DLL | -O0, -O2 | C and Rust | C and Rust |
+
+Each layout and profile passed build-info, configuration validation, offline DNS replay and 2,619 unit tests for the original, GNU split and pinned cv2pdb outputs (12 runs). Normalized EVE output matched the GCC 15.2 baseline. All six converted images carried matching PDB references without embedded DWARF. CDB function breakpoints on `PcapFileCallbackLoop` and `suricata::dns::dns::parse_request` resolved to C and Rust source lines even where optimized line breakpoints were ambiguous. The full GCC 11.5 debugger matrix excludes `-O3`.
+
 ## Reproduce the builds
 
 Tested Suricata `e16087fab426e1edbc1a3ea8a75ce7e0ee76a4e4` (9.0.0-dev) in MSYS2 **MINGW64**, GCC 15.2.0, GNU binutils 2.45, GNU Rust 1.89.0 and GDB 16.3. The Windows debuggers were Visual Studio 2022 Community and Windows SDK x64 CDB 10.0.26100.6901. Tests use libpcap offline, with no live capture driver. Both profiles include the unit tests, so binary sizes apply to these builds.

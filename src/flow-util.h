@@ -51,6 +51,8 @@
         (f)->probing_parser_toclient_alproto_masks = 0;                                            \
         (f)->flags = 0;                                                                            \
         (f)->file_flags = 0;                                                                       \
+        (f)->capture_direction[0] = CAPTURE_DIRECTION_UNKNOWN;                                     \
+        (f)->capture_direction[1] = CAPTURE_DIRECTION_UNKNOWN;                                     \
         (f)->protodetect_dp = 0;                                                                   \
         SCTIME_INIT((f)->lastts);                                                                  \
         FLOWLOCK_INIT((f));                                                                        \
@@ -95,6 +97,8 @@
         (f)->probing_parser_toclient_alproto_masks = 0;                                            \
         (f)->flags = 0;                                                                            \
         (f)->file_flags = 0;                                                                       \
+        (f)->capture_direction[0] = CAPTURE_DIRECTION_UNKNOWN;                                     \
+        (f)->capture_direction[1] = CAPTURE_DIRECTION_UNKNOWN;                                     \
         (f)->protodetect_dp = 0;                                                                   \
         SCTIME_INIT((f)->lastts);                                                                  \
         (f)->protoctx = NULL;                                                                      \

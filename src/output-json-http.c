@@ -49,6 +49,7 @@
 #include "output-json.h"
 #include "output-json-alert.h"
 #include "output-json-http.h"
+#include "suricata.h"
 #include "util-byte.h"
 
 typedef struct LogHttpFileCtx_ {
@@ -57,6 +58,9 @@ typedef struct LogHttpFileCtx_ {
     HttpXFFCfg *xff_cfg;
     HttpXFFCfg *parent_xff_cfg;
     OutputJsonCtx *eve_ctx;
+    bool remote_requests_only;
+    int pcap_server_family;
+    uint8_t pcap_server_ip[16];
 } LogHttpFileCtx;
 
 typedef struct JsonHttpLogThread_ {
@@ -438,12 +442,46 @@ static void EveHttpLogJSON(JsonHttpLogThread *aft, SCJsonBuilder *js, htp_tx_t *
     SCJbClose(js);
 }
 
+static bool HttpRequestIsFromRemoteClient(const LogHttpFileCtx *http_ctx, const Flow *flow)
+{
+    const uint8_t direction = FlowGetCaptureDirection(flow, TOSERVER);
+    if (direction != CAPTURE_DIRECTION_UNKNOWN)
+        return direction == CAPTURE_DIRECTION_LOCAL_IN;
+
+    const SCRunMode runmode = SCRunmodeGet();
+    if (runmode != RUNMODE_PCAP_FILE && runmode != RUNMODE_UNIX_SOCKET)
+        return false;
+
+    const bool reversed = (flow->flags & FLOW_DIR_REVERSED) != 0;
+    const uint8_t *server = reversed ? flow->src.addr_data8 : flow->dst.addr_data8;
+    const uint8_t *client = reversed ? flow->dst.addr_data8 : flow->src.addr_data8;
+    if (http_ctx->pcap_server_family == AF_INET && FLOW_IS_IPV4(flow)) {
+        return client[0] != 127 && server[0] != 127 && memcmp(client, server, 4) != 0 &&
+               memcmp(server, http_ctx->pcap_server_ip, 4) == 0;
+    }
+    if (http_ctx->pcap_server_family == AF_INET6 && FLOW_IS_IPV6(flow)) {
+        static const uint8_t loopback[16] = { [15] = 1 };
+        return memcmp(client, loopback, sizeof(loopback)) != 0 &&
+               memcmp(server, loopback, sizeof(loopback)) != 0 &&
+               memcmp(client, server, sizeof(loopback)) != 0 &&
+               memcmp(server, http_ctx->pcap_server_ip, sizeof(loopback)) == 0;
+    }
+    return false;
+}
+
 static int JsonHttpLogger(ThreadVars *tv, void *thread_data, const Packet *p, Flow *f, void *alstate, void *txptr, uint64_t tx_id)
 {
     SCEnter();
 
     htp_tx_t *tx = txptr;
     JsonHttpLogThread *jhl = (JsonHttpLogThread *)thread_data;
+    if (jhl->httplog_ctx->remote_requests_only) {
+        const bstr *method = htp_tx_request_method(tx);
+        if (method == NULL || bstr_len(method) == 0 ||
+                !HttpRequestIsFromRemoteClient(jhl->httplog_ctx, f)) {
+            SCReturnInt(TM_ECODE_OK);
+        }
+    }
 
     SCJsonBuilder *js = CreateEveHeaderWithTxId(
             p, LOG_DIR_FLOW, "http", NULL, tx_id, jhl->httplog_ctx->eve_ctx);
@@ -518,6 +556,22 @@ static OutputInitResult OutputHttpLogInitSub(SCConfNode *conf, OutputCtx *parent
     if (unlikely(http_ctx == NULL))
         return result;
     memset(http_ctx, 0x00, sizeof(*http_ctx));
+
+    if (conf != NULL) {
+        http_ctx->remote_requests_only = SCConfNodeChildValueIsTrue(conf, "remote-requests-only");
+        const char *server_ip = SCConfNodeLookupChildValue(conf, "pcap-server-ip");
+        if (http_ctx->remote_requests_only && server_ip != NULL) {
+            if (inet_pton(AF_INET, server_ip, http_ctx->pcap_server_ip) == 1) {
+                http_ctx->pcap_server_family = AF_INET;
+            } else if (inet_pton(AF_INET6, server_ip, http_ctx->pcap_server_ip) == 1) {
+                http_ctx->pcap_server_family = AF_INET6;
+            } else {
+                SCLogError("eve-log.http.pcap-server-ip must be an IPv4 or IPv6 address");
+                SCFree(http_ctx);
+                return result;
+            }
+        }
+    }
 
     OutputCtx *output_ctx = SCCalloc(1, sizeof(OutputCtx));
     if (unlikely(output_ctx == NULL)) {

@@ -215,12 +215,27 @@ Config::
 
     - http:
         extended: yes     # enable this for extended logging information
+        #remote-requests-only: yes
+        #pcap-server-ip: 192.0.2.10
         # custom allows additional http fields to be included in eve-log
         # the example below adds three additional fields when uncommented
         #custom: [Accept-Encoding, Accept-Language, Authorization]
         # set this value to one among {both, request, response} to dump all
         # http headers for every http request and/or response
         # dump-all-headers: [both, request, response]
+
+Set ``remote-requests-only: yes`` to log HTTP/1.x requests sent by another
+machine to the machine running Suricata. The filter uses WinDivert direction
+in network mode or the Netfilter hook and interface in NFQUEUE mode. With
+NFQUEUE, queue traffic at both the ``INPUT`` and ``OUTPUT`` hooks so Suricata
+can inspect both sides of the connection. Requests sent over loopback or
+from the local machine to another server are excluded. The filter works with
+``HOME_NET: any`` and ``EXTERNAL_NET: any``.
+
+For PCAP replay, set ``pcap-server-ip`` to the server's IPv4 or IPv6 address.
+Replay excludes loopback addresses and requests whose client and server
+addresses are identical. A plain PCAP cannot identify a request between two
+different addresses assigned to the same machine.
 
 List of custom fields:
 

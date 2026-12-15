@@ -64,6 +64,15 @@ enum PktSrcEnum {
     PKT_SRC_SHUTDOWN_FLUSH,
 };
 
+/* Directions observed by capture backends with host-relative metadata. */
+enum CaptureDirection {
+    CAPTURE_DIRECTION_UNKNOWN = 0,
+    CAPTURE_DIRECTION_LOCAL_IN = BIT_U8(0),
+    CAPTURE_DIRECTION_LOCAL_OUT = BIT_U8(1),
+    CAPTURE_DIRECTION_FORWARD = BIT_U8(2),
+    CAPTURE_DIRECTION_LOOPBACK = BIT_U8(3),
+};
+
 #include "source-nflog.h"
 #include "source-nfq.h"
 #include "source-ipfw.h"
@@ -548,6 +557,7 @@ typedef struct Packet_
     /* coccinelle: Packet:flowflags:FLOW_PKT_ */
 
     uint8_t app_update_direction; // enum StreamUpdateDir
+    uint8_t capture_direction;   // enum CaptureDirection
 
     /** sig mask flags this packet has, used in signature matching */
     SignatureMask sig_mask;

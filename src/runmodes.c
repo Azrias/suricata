@@ -731,6 +731,27 @@ static void RunModeInitializeEveOutput(
     }
 }
 
+static void RunModeInitializeOcsfOutput(OutputCtx *output_ctx, LoggerId *logger_bits)
+{
+    OutputModule *module;
+    TAILQ_FOREACH(module, &output_modules, entries) {
+        if (module->parent_name == NULL || strcmp(module->parent_name, "ocsf-log") != 0)
+            continue;
+
+        const AppProto proto = module->alproto;
+        const bool tcp = AppLayerParserProtoIsRegistered(IPPROTO_TCP, proto);
+        const bool udp = AppLayerParserProtoIsRegistered(IPPROTO_UDP, proto);
+        if (!tcp && !udp)
+            continue;
+
+        if (tcp)
+            SCAppLayerParserRegisterLogger(IPPROTO_TCP, proto);
+        if (udp)
+            SCAppLayerParserRegisterLogger(IPPROTO_UDP, proto);
+        SetupOutput(module->name, module, output_ctx, logger_bits);
+    }
+}
+
 static void RunModeInitializeLuaOutput(
         SCConfNode *conf, OutputCtx *parent_ctx, LoggerId *logger_bits)
 {
@@ -857,6 +878,9 @@ void RunModeInitializeOutputs(void)
                  * main output ctx from which the sub-modules share the
                  * LogFileCtx */
                 AddOutputToFreeList(module, output_ctx);
+            } else if (strcmp(output->val, "ocsf-log") == 0) {
+                AddOutputToFreeList(module, output_ctx);
+                RunModeInitializeOcsfOutput(output_ctx, logger_bits);
             } else if (strcmp(output->val, "lua") == 0) {
                 SCLogDebug("handle lua");
                 if (output_ctx == NULL)

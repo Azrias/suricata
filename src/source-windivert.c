@@ -478,6 +478,19 @@ static TmEcode WinDivertRecvHelper(ThreadVars *tv, WinDivertThreadVars *wd_tv)
                   (uint32_t)(GetLastError()));
         SCReturnInt(TM_ECODE_FAILED);
     }
+
+    const WINDIVERT_ADDRESS *addr = &p->windivert_v.addr;
+    if (addr->Layer == WINDIVERT_LAYER_NETWORK_FORWARD) {
+        p->capture_direction = CAPTURE_DIRECTION_FORWARD;
+    } else if (addr->Layer == WINDIVERT_LAYER_NETWORK) {
+        /* WinDivert classifies loopback as outbound although it is locally delivered. */
+        if (addr->Loopback) {
+            p->capture_direction = CAPTURE_DIRECTION_LOOPBACK;
+        } else {
+            p->capture_direction =
+                    addr->Outbound ? CAPTURE_DIRECTION_LOCAL_OUT : CAPTURE_DIRECTION_LOCAL_IN;
+        }
+    }
     SCLogDebug("Packet received, length %" PRId32 "", GET_PKT_LEN(p));
 
     p->ts = WinDivertTimestampToTimeStamp(wd_tv, p->windivert_v.addr.Timestamp);

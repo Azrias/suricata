@@ -41,3 +41,35 @@ pub(super) unsafe extern "C" fn ntp_log_json(
     let jb = cast_pointer!(jb, JsonBuilder);
     log(jb, tx).is_ok()
 }
+
+#[no_mangle]
+pub extern "C" fn SCOcsfNtpActivity(tx: &NTPTransaction) -> u32 {
+    u32::from(tx.mode)
+}
+
+fn log_ocsf(js: &mut JsonBuilder, tx: &NTPTransaction, tx_id: u64) -> Result<(), JsonError> {
+    js.set_string("version", &tx.version.to_string())?;
+    let stratum_id = match tx.stratum {
+        0 | 1 | 16 => tx.stratum,
+        2..=15 => 2,
+        _ => 17,
+    };
+    js.set_uint("stratum_id", u64::from(stratum_id))?;
+    js.open_object("unmapped")?
+        .set_uint("tx_id", tx_id)?
+        .set_uint("ntp_stratum", u64::from(tx.stratum))?
+        .set_string(
+            "ntp_reference_id",
+            &format!(
+                "{:02x}:{:02x}:{:02x}:{:02x}",
+                tx.reference_id[0], tx.reference_id[1], tx.reference_id[2], tx.reference_id[3]
+            ),
+        )?
+        .close()?;
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn SCOcsfNtpLogJson(tx: &NTPTransaction, js: &mut JsonBuilder, tx_id: u64) -> bool {
+    log_ocsf(js, tx, tx_id).is_ok()
+}

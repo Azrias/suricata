@@ -82,6 +82,7 @@
 #include "output-filestore.h"
 #include "output-json-arp.h"
 #include "output-json-llmnr.h"
+#include "output-ocsf.h"
 
 typedef struct RootLogger_ {
     OutputLogFunc LogFunc;
@@ -1093,6 +1094,7 @@ void OutputRegisterLoggers(void)
     JsonSmtpLogRegister();
     /* http log */
     JsonHttpLogRegister();
+    OutputOcsfRegister();
     OutputRegisterTxSubModuleWithProgressSubState(LOGGER_JSON_TX, "eve-log", "LogHttp2Log::stream",
             "eve-log.http2", OutputJsonLogInitSub, ALPROTO_HTTP2, HTTP2TxTypeStream,
             JsonGenericDirFlowLogger, HTTP2ProgClosed, HTTP2ProgClosed, JsonLogThreadInit,

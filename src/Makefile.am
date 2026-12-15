@@ -374,6 +374,7 @@ noinst_HEADERS = \
 	output-json-mqtt.h \
 	output-json-netflow.h \
 	output-json-nfs.h \
+	output-json-ocsf.h \
 	output-json-pgsql.h \
 	output-json-smb.h \
 	output-json-smtp.h \
@@ -381,6 +382,10 @@ noinst_HEADERS = \
 	output-json-tls.h \
 	output-json.h \
 	output-lua.h \
+	output-ocsf-dns.h \
+	output-ocsf-sessions.h \
+	output-ocsf-transfer.h \
+	output-ocsf.h \
 	output-packet.h \
 	output-stats.h \
 	output-streaming.h \
@@ -946,6 +951,7 @@ libsuricata_c_a_SOURCES = \
 	output-json-mqtt.c \
 	output-json-netflow.c \
 	output-json-nfs.c \
+	output-json-ocsf.c \
 	output-json-pgsql.c \
 	output-json-smb.c \
 	output-json-smtp.c \
@@ -953,6 +959,10 @@ libsuricata_c_a_SOURCES = \
 	output-json-tls.c \
 	output-json.c \
 	output-lua.c \
+	output-ocsf-dns.c \
+	output-ocsf-sessions.c \
+	output-ocsf-transfer.c \
+	output-ocsf.c \
 	output-packet.c \
 	output-stats.c \
 	output-streaming.c \

@@ -408,6 +408,7 @@ typedef struct Flow_
     uint64_t flags; /**< generic flags */
 
     uint16_t file_flags; /**< file tracking/extraction flags */
+    uint8_t capture_direction[2]; /**< Observed directions in original tuple order */
 
     /** destination port to be used in protocol detection. This is meant
      *  for use with STARTTLS and HTTP CONNECT detection */
@@ -574,6 +575,7 @@ int FlowSetProtoFreeFunc(uint8_t, void (*Free)(void *));
 static inline void FlowSetNoPayloadInspectionFlag(Flow *);
 
 int FlowGetPacketDirection(const Flow *, const Packet *);
+uint8_t FlowGetCaptureDirection(const Flow *, int direction);
 
 void FlowCleanupAppLayer(Flow *);
 

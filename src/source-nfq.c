@@ -52,6 +52,11 @@
 
 #include "runmodes.h"
 
+#ifdef NFQ
+#include <ifaddrs.h>
+#include <net/if.h>
+#endif
+
 #include "source-nfq.h"
 
 /* Handle the case where no NFQ support is compiled in. */
@@ -114,6 +119,7 @@ static int runmode_workers;
 typedef struct NFQThreadVars_
 {
     uint16_t nfq_index;
+    unsigned int loopback_ifindex;
     ThreadVars *tv;
     TmSlot *slot;
 
@@ -402,9 +408,9 @@ static inline void NFQMutexInit(NFQQueueVars *nq)
  * In case of error, this function verdict the packet
  * to avoid skb to get stuck in kernel.
  */
-static int NFQSetupPkt (Packet *p, struct nfq_q_handle *qh, void *data)
+static int NFQSetupPkt(
+        Packet *p, struct nfq_q_handle *qh, struct nfq_data *tb, unsigned int loopback_ifindex)
 {
-    struct nfq_data *tb = (struct nfq_data *)data;
     int ret;
     char *pktdata;
     struct nfqnl_msg_packet_hdr *ph;
@@ -413,10 +419,26 @@ static int NFQSetupPkt (Packet *p, struct nfq_q_handle *qh, void *data)
     // mode handling has been done
     p->ReleasePacket = PacketFreeOrRelease;
 
+    p->nfq_v.ifi = nfq_get_indev(tb);
     ph = nfq_get_msg_packet_hdr(tb);
     if (ph != NULL) {
         p->nfq_v.id = SCNtohl(ph->packet_id);
         p->nfq_v.hw_protocol = ph->hw_protocol;
+        switch (ph->hook) {
+            case NF_INET_LOCAL_IN:
+                if (loopback_ifindex != 0 && p->nfq_v.ifi != 0) {
+                    p->capture_direction = p->nfq_v.ifi == loopback_ifindex ?
+                                                   CAPTURE_DIRECTION_LOOPBACK :
+                                                   CAPTURE_DIRECTION_LOCAL_IN;
+                }
+                break;
+            case NF_INET_LOCAL_OUT:
+                p->capture_direction = CAPTURE_DIRECTION_LOCAL_OUT;
+                break;
+            case NF_INET_FORWARD:
+                p->capture_direction = CAPTURE_DIRECTION_FORWARD;
+                break;
+        }
     }
     /* coverity[missing_lock] */
     p->nfq_v.mark = nfq_get_nfmark(tb);
@@ -440,7 +462,6 @@ static int NFQSetupPkt (Packet *p, struct nfq_q_handle *qh, void *data)
 
     // Switch to full featured release function
     p->ReleasePacket = NFQReleasePacket;
-    p->nfq_v.ifi  = nfq_get_indev(tb);
     p->nfq_v.ifo  = nfq_get_outdev(tb);
     /* coverity[missing_lock] */
     p->nfq_v.verdicted = false;
@@ -563,7 +584,7 @@ static int NFQCallBack(struct nfq_q_handle *qh, struct nfgenmsg *nfmsg,
         p->BypassPacketsFlow = NFQBypassCallback;
     }
 
-    ret = NFQSetupPkt(p, qh, (void *)nfa);
+    ret = NFQSetupPkt(p, qh, nfa, ntv->loopback_ifindex);
     if (ret == -1) {
 #ifdef COUNTERS
         NFQQueueVars *q = NFQGetQueue(ntv->nfq_index);
@@ -727,6 +748,23 @@ static TmEcode NFQInitThread(NFQThreadVars *t, uint32_t queue_maxlen)
     return TM_ECODE_OK;
 }
 
+static unsigned int NFQGetLoopbackIfindex(void)
+{
+    struct ifaddrs *interfaces;
+    if (getifaddrs(&interfaces) != 0)
+        return 0;
+
+    unsigned int index = 0;
+    for (const struct ifaddrs *iface = interfaces; iface != NULL; iface = iface->ifa_next) {
+        if ((iface->ifa_flags & IFF_LOOPBACK) != 0) {
+            index = if_nametoindex(iface->ifa_name);
+            break;
+        }
+    }
+    freeifaddrs(interfaces);
+    return index;
+}
+
 TmEcode ReceiveNFQThreadInit(ThreadVars *tv, const void *initdata, void **data)
 {
     SCMutexLock(&nfq_init_lock);
@@ -739,6 +777,9 @@ TmEcode ReceiveNFQThreadInit(ThreadVars *tv, const void *initdata, void **data)
     /* store the ThreadVars pointer in our NFQ thread context
      * as we will need it in our callback function */
     ntv->tv = tv;
+    ntv->loopback_ifindex = NFQGetLoopbackIfindex();
+    if (ntv->loopback_ifindex == 0)
+        SCLogWarning("NFQUEUE could not identify the loopback interface for local direction");
 
     int r = NFQInitThread(ntv, (max_pending_packets * NFQ_BURST_FACTOR));
     if (r != TM_ECODE_OK) {

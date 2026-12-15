@@ -600,6 +600,15 @@ outputs:
       scripts:
       #   - script1.lua
 
+  # OCSF protocol activity events, written independently of eve-log.
+  - ocsf-log:
+      enabled: no
+      filename: ocsf.json
+      # Emit only HTTP requests sent by another machine to the local server.
+      #http-server-only: yes
+      # Local server IP to use during offline replay.
+      #http-pcap-server-ip: 192.0.2.10
+
 heartbeat:
   # The output-flush-interval value governs how often Suricata will flush
   # EVE log file output. Specify the value in seconds [1-60] and Suricata will

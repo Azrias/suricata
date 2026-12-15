@@ -21,4 +21,5 @@ pub mod detect;
 pub mod dns;
 pub mod log;
 pub mod lua;
+mod ocsf;
 pub mod parser;

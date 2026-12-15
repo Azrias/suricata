@@ -1290,6 +1290,7 @@ const char *PacketProfileLoggerIdToString(LoggerId id)
         CASE_CODE(LOGGER_JSON_STREAM);
         CASE_CODE(LOGGER_JSON_ARP);
         CASE_CODE(LOGGER_USER);
+        CASE_CODE(LOGGER_OCSF_TX);
 
         case LOGGER_SIZE:
             return "UNKNOWN";

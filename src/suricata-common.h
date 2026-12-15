@@ -518,6 +518,9 @@ typedef enum LoggerId {
      * library users. */
     LOGGER_USER,
 
+    /* Transaction logger. Keep its ID within the 32-bit transaction mask. */
+    LOGGER_OCSF_TX,
+
     /* Must come last. */
     LOGGER_SIZE,
 } LoggerId;

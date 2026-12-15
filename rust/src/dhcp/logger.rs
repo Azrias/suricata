@@ -16,6 +16,8 @@
  */
 
 use std;
+use std::ffi::{c_char, CStr};
+use std::net::Ipv4Addr;
 
 use crate::dhcp::dhcp::*;
 use crate::dhcp::parser::{DHCPOptGeneric, DHCPOptionWrapper};
@@ -220,4 +222,145 @@ pub unsafe extern "C" fn SCDhcpLogJson(
 ) -> bool {
     let tx = cast_pointer!(tx, DHCPTransaction);
     log(true, tx, js).is_ok()
+}
+
+#[no_mangle]
+pub extern "C" fn SCOcsfDhcpActivity(tx: &DHCPTransaction) -> u32 {
+    match get_type(tx) {
+        Some(code @ DHCP_TYPE_DISCOVER..=DHCP_TYPE_INFORM) => u32::from(code),
+        Some(_) => 99,
+        None => 0,
+    }
+}
+
+fn dhcp_ip(bytes: &[u8]) -> Option<Ipv4Addr> {
+    let bytes: [u8; 4] = bytes.try_into().ok()?;
+    let ip = Ipv4Addr::from(bytes);
+    (!ip.is_unspecified() && !ip.is_broadcast()).then_some(ip)
+}
+
+fn dhcp_option_data(tx: &DHCPTransaction, code: u8) -> Option<&[u8]> {
+    tx.message.options.iter().find_map(|option| {
+        if option.code == code {
+            if let DHCPOptionWrapper::Generic(ref generic) = option.option {
+                return Some(generic.data.as_slice());
+            }
+        }
+        None
+    })
+}
+
+fn log_ocsf(
+    tx: &DHCPTransaction, js: &mut JsonBuilder, packet_src: Option<Ipv4Addr>,
+    packet_dst: Option<Ipv4Addr>, tx_id: u64,
+) -> Result<bool, JsonError> {
+    const SERVER_IDENTIFIER_OPTION: u8 = 54;
+    let Some(message_type) = get_type(tx) else {
+        return Ok(false);
+    };
+    let header = &tx.message.header;
+    let (packet_client, packet_server) = if header.opcode == BOOTP_REPLY {
+        (packet_dst, packet_src)
+    } else {
+        (packet_src, packet_dst)
+    };
+    let client_ip = dhcp_ip(&header.yourip)
+        .or_else(|| dhcp_ip(&header.clientip))
+        .or_else(|| {
+            // In a relayed exchange, the immediate packet endpoint is the relay.
+            if dhcp_ip(&header.giaddr).is_none() {
+                packet_client
+            } else {
+                None
+            }
+        });
+    let server_ip = dhcp_option_data(tx, SERVER_IDENTIFIER_OPTION)
+        .and_then(dhcp_ip)
+        .or_else(|| {
+            if dhcp_ip(&header.giaddr).is_none() {
+                packet_server
+            } else {
+                None
+            }
+        });
+    let mac = (header.htype == 1
+        && header.clienthw.len() == 6
+        && header.clienthw.iter().any(|&byte| byte != 0))
+    .then(|| format_addr_hex(&header.clienthw));
+    let hostname = dhcp_option_data(tx, DHCP_OPT_HOSTNAME).filter(|name| !name.is_empty());
+    if client_ip.is_none() && mac.is_none() && hostname.is_none() && server_ip.is_none() {
+        return Ok(false);
+    }
+    if client_ip.is_some() || mac.is_some() || hostname.is_some() {
+        js.open_object("src_endpoint")?;
+        if let Some(ip) = client_ip {
+            js.set_string("ip", &ip.to_string())?;
+        }
+        if let Some(mac) = mac {
+            js.set_string("mac", &mac)?;
+        }
+        if let Some(hostname) = hostname {
+            js.set_string_from_bytes("hostname", hostname)?;
+        }
+        js.close()?;
+    }
+    if let Some(ip) = server_ip {
+        js.open_object("dst_endpoint")?
+            .set_string("ip", &ip.to_string())?
+            .close()?;
+    }
+    if let Some(relay) = dhcp_ip(&header.giaddr) {
+        js.open_object("relay")?
+            .set_string("ip", &relay.to_string())?
+            .close()?;
+    }
+    js.set_string("transaction_uid", &header.txid.to_string())?;
+    if !(DHCP_TYPE_DISCOVER..=DHCP_TYPE_INFORM).contains(&message_type) {
+        js.set_string(
+            "activity_name",
+            &format!("DHCP message type {message_type}"),
+        )?;
+    }
+    if message_type == DHCP_TYPE_REQUEST {
+        js.set_bool("is_renewal", dhcp_ip(&header.clientip).is_some())?;
+    }
+    if let Some(lease) = tx.message.options.iter().find_map(|option| {
+        if option.code == DHCP_OPT_ADDRESS_TIME {
+            if let DHCPOptionWrapper::TimeValue(ref value) = option.option {
+                return Some(value.seconds);
+            }
+        }
+        None
+    }) {
+        js.set_uint("lease_dur", u64::from(lease))?;
+    }
+    js.open_object("unmapped")?
+        .set_uint("tx_id", tx_id)?
+        .close()?;
+    Ok(true)
+}
+
+unsafe fn dhcp_packet_ip(address: *const c_char) -> Option<Ipv4Addr> {
+    // The logger wrapper provides a terminated address from a packet or an empty string.
+    let ip = unsafe { CStr::from_ptr(address) }
+        .to_str()
+        .ok()?
+        .parse::<Ipv4Addr>()
+        .ok()?;
+    (!ip.is_unspecified() && !ip.is_broadcast()).then_some(ip)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SCOcsfDhcpLogJson(
+    tx: &DHCPTransaction, js: &mut JsonBuilder, packet_src: *const c_char,
+    packet_dst: *const c_char, tx_id: u64,
+) -> bool {
+    log_ocsf(
+        tx,
+        js,
+        unsafe { dhcp_packet_ip(packet_src) },
+        unsafe { dhcp_packet_ip(packet_dst) },
+        tx_id,
+    )
+    .unwrap_or(false)
 }

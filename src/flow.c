@@ -311,6 +311,18 @@ int FlowGetPacketDirection(const Flow *f, const Packet *p)
     return TOSERVER;
 }
 
+static inline int FlowCaptureDirectionIndex(const Flow *f, int direction)
+{
+    DEBUG_VALIDATE_BUG_ON(direction != TOSERVER && direction != TOCLIENT);
+    return direction ^ ((f->flags & FLOW_DIR_REVERSED) != 0);
+}
+
+/** Return the observed CaptureDirection bits for the logical flow direction. */
+uint8_t FlowGetCaptureDirection(const Flow *f, int direction)
+{
+    return f->capture_direction[FlowCaptureDirectionIndex(f, direction)];
+}
+
 /**
  *  \brief Check to update "seen" flags
  *
@@ -423,6 +435,9 @@ void FlowHandlePacketUpdate(Flow *f, Packet *p, ThreadVars *tv, DecodeThreadVars
     SCLogDebug("packet %" PRIu64 " -- flow %p", PcapPacketCntGet(p), f);
 
     const int pkt_dir = FlowGetPacketDirection(f, p);
+    if (p->capture_direction != CAPTURE_DIRECTION_UNKNOWN) {
+        f->capture_direction[FlowCaptureDirectionIndex(f, pkt_dir)] |= p->capture_direction;
+    }
 #ifdef CAPTURE_OFFLOAD
     int state = f->flow_state;
 
@@ -1333,6 +1348,45 @@ uint64_t SCFlowGetFlags(const Flow *flow)
 #ifdef UNITTESTS
 #include "threads.h"
 
+static int FlowCaptureDirectionTest(void)
+{
+    Flow f = { 0 };
+    Packet p = { .proto = IPPROTO_TCP, .sp = 50000, .dp = 80 };
+    ThreadVars tv = { .id = 1 };
+    FLOW_INITIALIZE(&f);
+    f.proto = IPPROTO_TCP;
+    f.sp = p.sp;
+    f.dp = p.dp;
+
+    FAIL_IF(FlowGetCaptureDirection(&f, TOSERVER) != CAPTURE_DIRECTION_UNKNOWN);
+    p.capture_direction = CAPTURE_DIRECTION_LOCAL_OUT;
+    FlowHandlePacketUpdate(&f, &p, &tv, NULL);
+    p.capture_direction = CAPTURE_DIRECTION_LOCAL_IN;
+    FlowHandlePacketUpdate(&f, &p, &tv, NULL);
+    FAIL_IF(FlowGetCaptureDirection(&f, TOSERVER) !=
+            (CAPTURE_DIRECTION_LOCAL_IN | CAPTURE_DIRECTION_LOCAL_OUT));
+    FAIL_IF(FlowGetCaptureDirection(&f, TOCLIENT) != CAPTURE_DIRECTION_UNKNOWN);
+    p.capture_direction = CAPTURE_DIRECTION_LOOPBACK;
+    FlowHandlePacketUpdate(&f, &p, &tv, NULL);
+    FAIL_IF(FlowGetCaptureDirection(&f, TOSERVER) !=
+            (CAPTURE_DIRECTION_LOCAL_IN | CAPTURE_DIRECTION_LOCAL_OUT | CAPTURE_DIRECTION_LOOPBACK));
+
+    f.flags |= FLOW_DIR_REVERSED;
+    FAIL_IF(FlowGetCaptureDirection(&f, TOSERVER) != CAPTURE_DIRECTION_UNKNOWN);
+    SWAP_VARS(Port, p.sp, p.dp);
+    p.capture_direction = CAPTURE_DIRECTION_FORWARD;
+    FlowHandlePacketUpdate(&f, &p, &tv, NULL);
+    FAIL_IF(FlowGetCaptureDirection(&f, TOSERVER) != CAPTURE_DIRECTION_FORWARD);
+    FAIL_IF(FlowGetCaptureDirection(&f, TOCLIENT) !=
+            (CAPTURE_DIRECTION_LOCAL_IN | CAPTURE_DIRECTION_LOCAL_OUT | CAPTURE_DIRECTION_LOOPBACK));
+
+    FLOW_RECYCLE(&f);
+    FAIL_IF(FlowGetCaptureDirection(&f, TOSERVER) != CAPTURE_DIRECTION_UNKNOWN);
+    FAIL_IF(FlowGetCaptureDirection(&f, TOCLIENT) != CAPTURE_DIRECTION_UNKNOWN);
+    FLOWLOCK_DESTROY(&f);
+    PASS;
+}
+
 /**
  *  \test   Test the setting of the per protocol timeouts.
  *
@@ -1544,6 +1598,7 @@ static int FlowTest09 (void)
 void FlowRegisterTests (void)
 {
 #ifdef UNITTESTS
+    UtRegisterTest("FlowCaptureDirectionTest", FlowCaptureDirectionTest);
     UtRegisterTest("FlowTest01 -- Protocol Specific Timeouts", FlowTest01);
     UtRegisterTest("FlowTest02 -- Setting Protocol Specific Free Function",
                    FlowTest02);

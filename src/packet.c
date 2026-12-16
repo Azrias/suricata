@@ -79,6 +79,7 @@ bool PacketInit(Packet *p)
     }
     p->livedev_id = 0;
     p->livedev_dst_id = 0;
+    p->capture_direction = CAPTURE_DIRECTION_UNKNOWN;
     return true;
 }
 
@@ -112,6 +113,7 @@ void PacketReinit(Packet *p)
     p->recursion_level = 0;
     PACKET_FREE_EXTDATA(p);
     p->app_update_direction = 0;
+    p->capture_direction = CAPTURE_DIRECTION_UNKNOWN;
     p->sig_mask = 0;
     p->pkt_hooks = 0;
     const uint32_t pflags = p->flags;

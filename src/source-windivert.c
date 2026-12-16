@@ -478,6 +478,19 @@ static TmEcode WinDivertRecvHelper(ThreadVars *tv, WinDivertThreadVars *wd_tv)
                   (uint32_t)(GetLastError()));
         SCReturnInt(TM_ECODE_FAILED);
     }
+
+    const WINDIVERT_ADDRESS *addr = &p->windivert_v.addr;
+    if (addr->Layer == WINDIVERT_LAYER_NETWORK_FORWARD) {
+        p->capture_direction = CAPTURE_DIRECTION_FORWARD;
+    } else if (addr->Layer == WINDIVERT_LAYER_NETWORK) {
+        /* WinDivert classifies loopback as outbound although it is locally delivered. */
+        if (addr->Loopback) {
+            p->capture_direction = CAPTURE_DIRECTION_LOOPBACK;
+        } else {
+            p->capture_direction =
+                    addr->Outbound ? CAPTURE_DIRECTION_LOCAL_OUT : CAPTURE_DIRECTION_LOCAL_IN;
+        }
+    }
     SCLogDebug("Packet received, length %" PRId32 "", GET_PKT_LEN(p));
 
     p->ts = WinDivertTimestampToTimeStamp(wd_tv, p->windivert_v.addr.Timestamp);
@@ -628,9 +641,16 @@ static bool WinDivertIfaceMatchFilter(const char *filter_string, int if_index)
     WINDIVERT_ADDRESS if_addr = {};
     if_addr.Network.IfIdx = if_index;
 
-    uint8_t dummy[4] = {4, 4, 4, 4};
+    /* The helper parses the packet even when the filter only tests the interface. */
+    static const uint8_t probe[] = {
+        /* IPv4 header with no options and an empty UDP datagram. */
+        0x45, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x00,
+        0x40, IPPROTO_UDP, 0x8e, 0x9b, 192, 0, 2, 1, 198, 51, 100, 1,
+        /* UDP source and destination port 49152, length 8, checksum omitted. */
+        0xc0, 0x00, 0xc0, 0x00, 0x00, 0x08, 0x00, 0x00,
+    };
 
-    match = WinDivertHelperEvalFilter(filter_string, dummy, sizeof(dummy), &if_addr);
+    match = WinDivertHelperEvalFilter(filter_string, probe, sizeof(probe), &if_addr);
     if (!match) {
         int err = GetLastError();
         if (err != 0) {

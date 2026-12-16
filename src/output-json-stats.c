@@ -62,14 +62,13 @@ typedef enum OutputEngineInfo_ {
 } OutputEngineInfo;
 
 typedef struct OutputStatsCtx_ {
-    LogFileCtx *file_ctx;
+    OutputJsonCtx *eve_ctx;
     uint8_t flags; /** Store mode */
 } OutputStatsCtx;
 
 typedef struct JsonStatsLogThread_ {
     OutputStatsCtx *statslog_ctx;
-    LogFileCtx *file_ctx;
-    MemBuffer *buffer;
+    OutputJsonThreadCtx *eve;
 } JsonStatsLogThread;
 
 static json_t *EngineStats2Json(const DetectEngineCtx *de_ctx,
@@ -350,8 +349,7 @@ static int JsonStatsLogger(ThreadVars *tv, void *thread_data, const StatsTable *
 
     json_object_set_new(js, "stats", js_stats);
 
-    OutputJSONBuffer(js, aft->file_ctx, &aft->buffer);
-    MemBufferReset(aft->buffer);
+    OutputJSONBuffer(js, aft->eve);
 
     json_object_clear(js_stats);
     json_object_del(js, "stats");
@@ -373,16 +371,9 @@ static TmEcode JsonStatsLogThreadInit(ThreadVars *t, const void *initdata, void 
         goto error_exit;
     }
 
-    aft->buffer = MemBufferCreateNew(JSON_OUTPUT_BUFFER_SIZE);
-    if (aft->buffer == NULL) {
-        goto error_exit;
-    }
-
-    /* Use the Output Context (file pointer and mutex) */
     aft->statslog_ctx = ((OutputCtx *)initdata)->data;
-
-    aft->file_ctx = LogFileEnsureExists(t->id, aft->statslog_ctx->file_ctx);
-    if (!aft->file_ctx) {
+    aft->eve = CreateEveThreadCtx(t, aft->statslog_ctx->eve_ctx);
+    if (aft->eve == NULL) {
         goto error_exit;
     }
 
@@ -390,9 +381,6 @@ static TmEcode JsonStatsLogThreadInit(ThreadVars *t, const void *initdata, void 
     return TM_ECODE_OK;
 
 error_exit:
-    if (aft->buffer != NULL) {
-        MemBufferFree(aft->buffer);
-    }
     SCFree(aft);
     return TM_ECODE_FAILED;
 }
@@ -404,7 +392,7 @@ static TmEcode JsonStatsLogThreadDeinit(ThreadVars *t, void *data)
         return TM_ECODE_OK;
     }
 
-    MemBufferFree(aft->buffer);
+    FreeEveThreadCtx(aft->eve);
 
     /* clear memory */
     memset(aft, 0, sizeof(JsonStatsLogThread));
@@ -480,14 +468,7 @@ static OutputInitResult OutputStatsLogInitSub(SCConfNode *conf, OutputCtx *paren
         return result;
     }
 
-    SCLogDebug("Preparing file context for stats submodule logger");
-    /* prepared by suricata-main */
-    stats_ctx->file_ctx = LogFileEnsureExists(0, ajt->file_ctx);
-    if (!stats_ctx->file_ctx) {
-        SCFree(stats_ctx);
-        SCFree(output_ctx);
-        return result;
-    }
+    stats_ctx->eve_ctx = ajt;
 
     output_ctx->data = stats_ctx;
     output_ctx->DeInit = OutputStatsLogDeinitSub;

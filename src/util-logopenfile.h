@@ -199,6 +199,11 @@ int LogFileWrite(LogFileCtx *file_ctx, MemBuffer *buffer);
 void LogFileFlush(LogFileCtx *file_ctx);
 
 LogFileCtx *LogFileEnsureExists(ThreadId thread_id, LogFileCtx *lf_ctx);
+LogFileCtx *LogFileEnsureExistsForThread(
+        ThreadId thread_id, int64_t system_thread_id, LogFileCtx *lf_ctx);
+int LogFileFlushRegular(LogFileCtx *file_ctx);
+bool LogFileReloadReady(LogFileCtx *file_ctx);
+int LogFileFlushDestination(LogFileCtx *file_ctx);
 int SCConfLogOpenGeneric(SCConfNode *conf, LogFileCtx *, const char *, int);
 int SCConfLogReopen(LogFileCtx *);
 bool SCLogOpenThreadedFile(const char *log_path, const char *append, LogFileCtx *parent_ctx);

@@ -66,6 +66,9 @@
 #define MAX_JSON_SIZE 2048
 
 static void OutputJsonDeInitCtx(OutputCtx *);
+static SCRWLock eve_reload_lock = PTHREAD_RWLOCK_INITIALIZER;
+static TAILQ_HEAD(, OutputJsonCtx_) eve_reload_instances =
+        TAILQ_HEAD_INITIALIZER(eve_reload_instances);
 static void CreateEveCommunityFlowId(SCJsonBuilder *js, const Flow *f, const uint16_t seed);
 static int CreateJSONEther(
         SCJsonBuilder *parent, const Packet *p, const Flow *f, enum SCOutputJsonLogDirection dir);
@@ -116,7 +119,6 @@ json_t *SCJsonString(const char *val)
 }
 
 /* Default Sensor ID value */
-static int64_t sensor_id = -1; /* -1 = not defined */
 
 void EveFileInfo(SCJsonBuilder *jb, const File *ff, const uint64_t tx_id, const uint16_t flags)
 {
@@ -831,8 +833,8 @@ SCJsonBuilder *CreateEveHeader(const Packet *p, enum SCOutputJsonLogDirection di
     CreateEveFlowId(js, f);
 
     /* sensor id */
-    if (sensor_id >= 0) {
-        SCJbSetUint(js, "sensor_id", sensor_id);
+    if (eve_ctx != NULL && eve_ctx->sensor_id >= 0) {
+        SCJbSetUint(js, "sensor_id", eve_ctx->sensor_id);
     }
 
     /* input interface */
@@ -986,8 +988,64 @@ int OutputJSONMemBufferCallback(const char *str, size_t size, void *data)
     return 0;
 }
 
-int OutputJSONBuffer(json_t *js, LogFileCtx *file_ctx, MemBuffer **buffer)
+bool OutputJsonAttachThread(ThreadVars *tv, OutputJsonThreadCtx *thread)
 {
+    OutputJsonCtx *ctx = thread->ctx;
+    if (ctx->reload_conf == NULL) {
+        thread->file_ctx = LogFileEnsureExists(tv->id, ctx->file_ctx);
+        return thread->file_ctx != NULL;
+    }
+
+    thread->thread_id = tv->id;
+    thread->system_thread_id = SCGetThreadIdLong();
+    SCRWLockWRLock(&eve_reload_lock);
+    if (ctx->file_ctx != NULL) {
+        thread->file_ctx = LogFileEnsureExists(tv->id, ctx->file_ctx);
+        if (thread->file_ctx == NULL) {
+            SCRWLockUnlock(&eve_reload_lock);
+            return false;
+        }
+    }
+    TAILQ_INSERT_TAIL(&ctx->reload_threads, thread, reload_entry);
+    SCRWLockUnlock(&eve_reload_lock);
+    return true;
+}
+
+void OutputJsonDetachThread(OutputJsonThreadCtx *thread)
+{
+    if (thread->ctx->reload_conf != NULL) {
+        SCRWLockWRLock(&eve_reload_lock);
+        TAILQ_REMOVE(&thread->ctx->reload_threads, thread, reload_entry);
+        SCRWLockUnlock(&eve_reload_lock);
+    }
+}
+
+static bool OutputJsonBeginWrite(const OutputJsonThreadCtx *thread)
+{
+    if (thread->ctx->reload_conf == NULL)
+        return true;
+
+    SCRWLockRDLock(&eve_reload_lock);
+    if (thread->ctx->enabled)
+        return true;
+
+    SCRWLockUnlock(&eve_reload_lock);
+    return false;
+}
+
+static void OutputJsonEndWrite(const OutputJsonThreadCtx *thread)
+{
+    if (thread->ctx->reload_conf != NULL)
+        SCRWLockUnlock(&eve_reload_lock);
+}
+
+int OutputJSONBuffer(json_t *js, OutputJsonThreadCtx *ctx)
+{
+    if (!OutputJsonBeginWrite(ctx))
+        return 0;
+
+    LogFileCtx *file_ctx = ctx->file_ctx;
+    MemBuffer **buffer = &ctx->buffer;
     if (file_ctx->sensor_name) {
         json_object_set_new(js, "host",
                             json_string(file_ctx->sensor_name));
@@ -1008,14 +1066,14 @@ int OutputJSONBuffer(json_t *js, LogFileCtx *file_ctx, MemBuffer **buffer)
 
     int r = json_dump_callback(js, OutputJSONMemBufferCallback, &wrapper,
             file_ctx->json_flags);
-    if (r != 0)
-        return TM_ECODE_OK;
-
-    LogFileWrite(file_ctx, *buffer);
+    if (r == 0)
+        LogFileWrite(file_ctx, *buffer);
+    MemBufferReset(*buffer);
+    OutputJsonEndWrite(ctx);
     return 0;
 }
 
-void OutputJsonBuilderBuffer(
+static void OutputJsonBuilderWrite(
         ThreadVars *tv, const Packet *p, Flow *f, SCJsonBuilder *js, OutputJsonThreadCtx *ctx)
 {
     LogFileCtx *file_ctx = ctx->file_ctx;
@@ -1062,6 +1120,15 @@ void OutputJsonBuilderBuffer(
     LogFileWrite(file_ctx, *buffer);
 }
 
+void OutputJsonBuilderBuffer(
+        ThreadVars *tv, const Packet *p, Flow *f, SCJsonBuilder *js, OutputJsonThreadCtx *ctx)
+{
+    if (OutputJsonBeginWrite(ctx)) {
+        OutputJsonBuilderWrite(tv, p, f, js, ctx);
+        OutputJsonEndWrite(ctx);
+    }
+}
+
 static inline enum LogFileType FileTypeFromConf(const char *typestr)
 {
     enum LogFileType log_filetype = LOGFILE_TYPE_NOTSET;
@@ -1078,113 +1145,121 @@ static inline enum LogFileType FileTypeFromConf(const char *typestr)
 #ifdef HAVE_LIBHIREDIS
         log_filetype = LOGFILE_TYPE_REDIS;
 #else
-        FatalError("redis JSON output option is not compiled");
+        SCLogError("redis JSON output option is not compiled");
 #endif
     }
     SCLogDebug("type %s, file type value %d", typestr, log_filetype);
     return log_filetype;
 }
 
-static int LogFileTypePrepare(
-        OutputJsonCtx *json_ctx, enum LogFileType log_filetype, SCConfNode *conf)
+static int LogFileTypePrepare(LogFileCtx *file_ctx, SCEveFileType *filetype,
+        enum LogFileType log_filetype, SCConfNode *conf)
 {
 
     if (log_filetype == LOGFILE_TYPE_FILE || log_filetype == LOGFILE_TYPE_UNIX_DGRAM ||
             log_filetype == LOGFILE_TYPE_UNIX_STREAM) {
-        if (SCConfLogOpenGeneric(conf, json_ctx->file_ctx, DEFAULT_LOG_FILENAME, 1) < 0) {
+        if (SCConfLogOpenGeneric(conf, file_ctx, DEFAULT_LOG_FILENAME, 1) < 0) {
             return -1;
         }
     }
 #ifdef HAVE_LIBHIREDIS
     else if (log_filetype == LOGFILE_TYPE_REDIS) {
         SCLogRedisInit();
+        file_ctx->type = LOGFILE_TYPE_REDIS;
         SCConfNode *redis_node = SCConfNodeLookupChild(conf, "redis");
-        if (!json_ctx->file_ctx->sensor_name) {
+        if (!file_ctx->sensor_name) {
             char hostname[1024];
             gethostname(hostname, 1023);
-            json_ctx->file_ctx->sensor_name = SCStrdup(hostname);
+            file_ctx->sensor_name = SCStrdup(hostname);
         }
-        if (json_ctx->file_ctx->sensor_name == NULL) {
+        if (file_ctx->sensor_name == NULL) {
             return -1;
         }
 
-        if (SCConfLogOpenRedis(redis_node, json_ctx->file_ctx) < 0) {
+        if (SCConfLogOpenRedis(redis_node, file_ctx) < 0) {
             return -1;
         }
     }
 #endif
     else if (log_filetype == LOGFILE_TYPE_FILETYPE) {
-        if (json_ctx->file_ctx->threaded) {
+        if (file_ctx->threaded) {
             /* Prepare for threaded log output. */
-            if (!SCLogOpenThreadedFile(NULL, NULL, json_ctx->file_ctx)) {
+            if (!SCLogOpenThreadedFile(NULL, NULL, file_ctx)) {
                 return -1;
             }
         }
-        if (json_ctx->filetype->Init(conf, json_ctx->file_ctx->threaded,
-                    &json_ctx->file_ctx->filetype.init_data) < 0) {
+        if (filetype->Init(conf, file_ctx->threaded, &file_ctx->filetype.init_data) < 0) {
             return -1;
         }
-        if (json_ctx->filetype->ThreadInit) {
-            if (json_ctx->filetype->ThreadInit(json_ctx->file_ctx->filetype.init_data, 0,
-                        &json_ctx->file_ctx->filetype.thread_data) < 0) {
+        if (filetype->ThreadInit) {
+            if (filetype->ThreadInit(file_ctx->filetype.init_data, 0,
+                        &file_ctx->filetype.thread_data) < 0) {
+                filetype->Deinit(file_ctx->filetype.init_data);
                 return -1;
             }
         }
-        json_ctx->file_ctx->filetype.filetype = json_ctx->filetype;
+        file_ctx->filetype.filetype = filetype;
     }
 
     return 0;
 }
 
-/**
- * \brief Create a new LogFileCtx for "fast" output style.
- * \param conf The configuration node for this output.
- * \return A LogFileCtx pointer on success, NULL on failure.
- */
-OutputInitResult OutputJsonInitCtx(SCConfNode *conf)
+static LogFileCtx *OutputJsonOpenFile(OutputJsonCtx *ctx, SCConfNode *conf)
+{
+    LogFileCtx *file_ctx = LogFileNewCtx();
+    if (file_ctx == NULL)
+        return NULL;
+    if (conf == NULL)
+        return file_ctx;
+
+    const char *sensor_name = SCConfNodeLookupChildValue(conf, "sensor-name");
+    if (sensor_name == NULL)
+        (void)SCConfGet("sensor-name", &sensor_name);
+    if (sensor_name != NULL) {
+        file_ctx->sensor_name = SCStrdup(sensor_name);
+        if (file_ctx->sensor_name == NULL)
+            goto error;
+    }
+
+    const char *prefix = SCConfNodeLookupChildValue(conf, "prefix");
+    if (prefix != NULL) {
+        file_ctx->prefix = SCStrdup(prefix);
+        if (file_ctx->prefix == NULL)
+            goto error;
+        file_ctx->prefix_len = (uint32_t)strlen(prefix);
+    }
+
+    file_ctx->threaded = SCConfNodeChildValueIsTrue(conf, "threaded");
+    if (LogFileTypePrepare(file_ctx, ctx->filetype, ctx->json_out, conf) < 0)
+        goto error;
+
+    file_ctx->type = ctx->json_out;
+    file_ctx->is_pcap_offline = SCConfNodeChildValueIsTrue(conf, "pcap-file") &&
+            (SCRunmodeGet() == RUNMODE_PCAP_FILE || SCRunmodeGet() == RUNMODE_UNIX_SOCKET);
+    return file_ctx;
+
+error:
+    if (file_ctx->threads == NULL)
+        file_ctx->threaded = false;
+    LogFileFreeCtx(file_ctx);
+    return NULL;
+}
+
+static OutputInitResult OutputJsonInit(SCConfNode *conf, bool enabled)
 {
     OutputInitResult result = { NULL, false };
-    OutputCtx *output_ctx = NULL;
-
-    OutputJsonCtx *json_ctx = SCCalloc(1, sizeof(OutputJsonCtx));
-    if (unlikely(json_ctx == NULL)) {
-        SCLogDebug("could not create new OutputJsonCtx");
+    OutputJsonCtx *json_ctx = SCCalloc(1, sizeof(*json_ctx));
+    if (unlikely(json_ctx == NULL))
         return result;
-    }
 
-    /* First lookup a sensor-name value in this outputs configuration
-     * node (deprecated). If that fails, lookup the global one. */
-    const char *sensor_name = SCConfNodeLookupChildValue(conf, "sensor-name");
-    if (sensor_name != NULL) {
-        SCLogWarning("Found deprecated eve-log setting \"sensor-name\". "
-                     "Please set sensor-name globally.");
-    }
-    else {
-        (void)SCConfGet("sensor-name", &sensor_name);
-    }
-
-    json_ctx->file_ctx = LogFileNewCtx();
-    if (unlikely(json_ctx->file_ctx == NULL)) {
-        SCLogDebug("AlertJsonInitCtx: Could not create new LogFileCtx");
-        goto error_exit;
-    }
-
-    if (sensor_name) {
-        json_ctx->file_ctx->sensor_name = SCStrdup(sensor_name);
-        if (json_ctx->file_ctx->sensor_name == NULL) {
-            goto error_exit;
-        }
-    } else {
-        json_ctx->file_ctx->sensor_name = NULL;
-    }
-
-    output_ctx = SCCalloc(1, sizeof(OutputCtx));
+    OutputCtx *output_ctx = SCCalloc(1, sizeof(*output_ctx));
     if (unlikely(output_ctx == NULL)) {
         goto error_exit;
     }
 
     output_ctx->data = json_ctx;
     output_ctx->DeInit = OutputJsonDeInitCtx;
+    json_ctx->sensor_id = -1;
 
     if (conf) {
         const char *output_s = SCConfNodeLookupChildValue(conf, "filetype");
@@ -1193,14 +1268,14 @@ OutputInitResult OutputJsonInitCtx(SCConfNode *conf)
             output_s = SCConfNodeLookupChildValue(conf, "type");
         }
 
-        enum LogFileType log_filetype = FileTypeFromConf(output_s);
-        if (log_filetype == LOGFILE_TYPE_NOTSET) {
-            SCEveFileType *filetype = SCEveFindFileType(output_s);
-            if (filetype != NULL) {
-                log_filetype = LOGFILE_TYPE_FILETYPE;
-                json_ctx->filetype = filetype;
-            } else
-                FatalError("Invalid JSON output option: %s", output_s);
+        json_ctx->json_out = FileTypeFromConf(output_s);
+        if (json_ctx->json_out == LOGFILE_TYPE_NOTSET) {
+            json_ctx->filetype = SCEveFindFileType(output_s);
+            if (json_ctx->filetype == NULL) {
+                SCLogError("Invalid JSON output option: %s", output_s);
+                goto error_exit;
+            }
+            json_ctx->json_out = LOGFILE_TYPE_FILETYPE;
         }
 
         const SCConfNode *compress_ipv6 = SCConfNodeLookupChild(conf, "ipv6-compress");
@@ -1211,37 +1286,19 @@ OutputInitResult OutputJsonInitCtx(SCConfNode *conf)
             json_ctx->cfg.compress_ipv6 = false;
         }
 
-        const char *prefix = SCConfNodeLookupChildValue(conf, "prefix");
-        if (prefix != NULL)
-        {
-            SCLogInfo("Using prefix '%s' for JSON messages", prefix);
-            json_ctx->file_ctx->prefix = SCStrdup(prefix);
-            if (json_ctx->file_ctx->prefix == NULL)
-            {
-                FatalError("Failed to allocate memory for eve-log.prefix setting.");
-            }
-            json_ctx->file_ctx->prefix_len = (uint32_t)strlen(prefix);
-        }
-
-        /* Threaded file output */
-        const SCConfNode *threaded = SCConfNodeLookupChild(conf, "threaded");
-        if (threaded && threaded->val && SCConfValIsTrue(threaded->val)) {
-            SCLogConfig("Threaded EVE logging configured");
-            json_ctx->file_ctx->threaded = true;
-        } else {
-            json_ctx->file_ctx->threaded = false;
-        }
-        if (LogFileTypePrepare(json_ctx, log_filetype, conf) < 0) {
-            goto error_exit;
+        if (SCConfNodeLookupChildValue(conf, "sensor-name") != NULL) {
+            SCLogWarning("Found deprecated eve-log setting \"sensor-name\". "
+                         "Please set sensor-name globally.");
         }
 
         const char *sensor_id_s = SCConfNodeLookupChildValue(conf, "sensor-id");
         if (sensor_id_s != NULL) {
-            if (StringParseUint64((uint64_t *)&sensor_id, 10, 0, sensor_id_s) < 0) {
-                FatalError("Failed to initialize JSON output, "
-                           "invalid sensor-id: %s",
-                        sensor_id_s);
+            uint64_t sensor_id;
+            if (StringParseUint64(&sensor_id, 10, 0, sensor_id_s) < 0 || sensor_id > INT64_MAX) {
+                SCLogError("Invalid EVE sensor-id: %s", sensor_id_s);
+                goto error_exit;
             }
+            json_ctx->sensor_id = (int64_t)sensor_id;
         }
 
         /* Check if top-level metadata should be logged. */
@@ -1283,9 +1340,8 @@ OutputInitResult OutputJsonInitCtx(SCConfNode *conf)
             if (StringParseUint16(&json_ctx->cfg.community_id_seed,
                         10, 0, cid_seed) < 0)
             {
-                FatalError("Failed to initialize JSON output, "
-                           "invalid community-id-seed: %s",
-                        cid_seed);
+                SCLogError("Invalid EVE community-id-seed: %s", cid_seed);
+                goto error_exit;
             }
         }
 
@@ -1298,14 +1354,14 @@ OutputInitResult OutputJsonInitCtx(SCConfNode *conf)
             }
         }
 
-        const char *pcapfile_s = SCConfNodeLookupChildValue(conf, "pcap-file");
-        if (pcapfile_s != NULL && SCConfValIsTrue(pcapfile_s)) {
-            json_ctx->file_ctx->is_pcap_offline =
-                    (SCRunmodeGet() == RUNMODE_PCAP_FILE || SCRunmodeGet() == RUNMODE_UNIX_SOCKET);
-        }
-        json_ctx->file_ctx->type = log_filetype;
     }
 
+    if (enabled) {
+        json_ctx->file_ctx = OutputJsonOpenFile(json_ctx, conf);
+        if (json_ctx->file_ctx == NULL)
+            goto error_exit;
+    }
+    json_ctx->enabled = enabled;
     SCLogDebug("returning output_ctx %p", output_ctx);
 
     result.ctx = output_ctx;
@@ -1313,12 +1369,7 @@ OutputInitResult OutputJsonInitCtx(SCConfNode *conf)
     return result;
 
 error_exit:
-    if (json_ctx->file_ctx) {
-        if (json_ctx->file_ctx->prefix) {
-            SCFree(json_ctx->file_ctx->prefix);
-        }
-        LogFileFreeCtx(json_ctx->file_ctx);
-    }
+    SCFree(json_ctx->xff_cfg);
     SCFree(json_ctx);
 
     if (output_ctx) {
@@ -1327,11 +1378,185 @@ error_exit:
     return result;
 }
 
+OutputInitResult OutputJsonInitCtx(SCConfNode *conf)
+{
+    return OutputJsonInit(conf, true);
+}
+
+OutputInitResult OutputJsonInitReloadable(SCConfNode *conf, bool enabled)
+{
+    OutputInitResult result = OutputJsonInit(conf, enabled);
+    if (result.ok) {
+        OutputJsonCtx *ctx = result.ctx->data;
+        ctx->reload_conf = conf;
+        TAILQ_INIT(&ctx->reload_threads);
+        TAILQ_INSERT_TAIL(&eve_reload_instances, ctx, reload_entry);
+    }
+    return result;
+}
+
+static bool EveConfigMatches(const SCConfNode *old, const SCConfNode *new, bool instance)
+{
+    if (new == NULL || old->is_seq != new->is_seq ||
+            (old->val == NULL) != (new->val == NULL) ||
+            (old->val != NULL && strcmp(old->val, new->val) != 0)) {
+        return false;
+    }
+
+    size_t old_count = 0;
+    SCConfNode *child;
+    TAILQ_FOREACH (child, &old->head, next) {
+        if (instance && strcmp(child->name, "enabled") == 0)
+            continue;
+        if (!EveConfigMatches(child, SCConfNodeLookupChild(new, child->name), false))
+            return false;
+        old_count++;
+    }
+
+    size_t new_count = 0;
+    TAILQ_FOREACH (child, &new->head, next) {
+        if (!instance || strcmp(child->name, "enabled") != 0)
+            new_count++;
+    }
+    return old_count == new_count;
+}
+
+typedef struct EveReloadChange_ {
+    OutputJsonCtx *ctx;
+    LogFileCtx *file_ctx;
+    bool enabled;
+} EveReloadChange;
+
+const char *OutputJsonReload(const SCConfNode *outputs)
+{
+    if (outputs != NULL && !SCConfNodeIsSequence(outputs))
+        return "outputs must be a sequence";
+
+    size_t count = 0;
+    OutputJsonCtx *ctx;
+    TAILQ_FOREACH (ctx, &eve_reload_instances, reload_entry)
+        count++;
+
+    EveReloadChange *changes = SCCalloc(count != 0 ? count : 1, sizeof(*changes));
+    if (changes == NULL)
+        return "cannot allocate EVE reload state";
+
+    const char *error = NULL;
+    size_t i = 0;
+    ctx = TAILQ_FIRST(&eve_reload_instances);
+    SCConfNode *item = outputs == NULL ? NULL : TAILQ_FIRST(&outputs->head);
+    for (; item != NULL; item = TAILQ_NEXT(item, next)) {
+        if (item->val == NULL || strcmp(item->val, "eve-log") != 0)
+            continue;
+        const SCConfNode *conf = SCConfNodeLookupChild(item, "eve-log");
+        if (ctx == NULL || !EveConfigMatches(ctx->reload_conf, conf, true)) {
+            error = "reload supports only enabled switches on configured EVE instances";
+            goto done;
+        }
+        const SCConfNode *enabled = SCConfNodeLookupChild(conf, "enabled");
+        if (enabled != NULL && (enabled->val == NULL || SCConfNodeHasChildren(enabled) ||
+                    (!SCConfValIsTrue(enabled->val) && !SCConfValIsFalse(enabled->val)))) {
+            error = "invalid EVE enabled value";
+            goto done;
+        }
+        changes[i].ctx = ctx;
+        changes[i++].enabled = enabled != NULL && SCConfValIsTrue(enabled->val);
+        ctx = TAILQ_NEXT(ctx, reload_entry);
+    }
+    if (i != count) {
+        error = "reload supports only enabled switches on configured EVE instances";
+        goto done;
+    }
+
+    SCRWLockWRLock(&eve_reload_lock);
+    for (i = 0; i < count; i++) {
+        EveReloadChange *change = &changes[i];
+        ctx = change->ctx;
+        if (!change->enabled || ctx->file_ctx != NULL)
+            continue;
+
+        const char *append = SCConfNodeLookupChildValue(ctx->reload_conf, "append");
+        if (ctx->json_out == LOGFILE_TYPE_FILE && append != NULL && !SCConfValIsTrue(append)) {
+            error = "enabling a regular EVE destination requires append mode";
+            goto rollback;
+        }
+        change->file_ctx = OutputJsonOpenFile(ctx, ctx->reload_conf);
+        if (change->file_ctx == NULL || !LogFileReloadReady(change->file_ctx)) {
+            error = "cannot open EVE destination";
+            goto rollback;
+        }
+
+        OutputJsonThreadCtx *thread;
+        TAILQ_FOREACH (thread, &ctx->reload_threads, reload_entry) {
+            thread->reload_file_ctx = LogFileEnsureExistsForThread(
+                    thread->thread_id, thread->system_thread_id, change->file_ctx);
+            if (thread->reload_file_ctx == NULL) {
+                error = "cannot open threaded EVE destination";
+                goto rollback;
+            }
+        }
+    }
+
+    for (i = 0; i < count; i++) {
+        EveReloadChange *change = &changes[i];
+        ctx = change->ctx;
+        if (change->enabled || !ctx->enabled)
+            continue;
+        if (LogFileFlushDestination(ctx->file_ctx) < 0) {
+            error = "cannot flush EVE destination";
+            goto rollback;
+        }
+        if (ctx->file_ctx->threaded) {
+            OutputJsonThreadCtx *thread;
+            TAILQ_FOREACH (thread, &ctx->reload_threads, reload_entry) {
+                if (LogFileFlushRegular(thread->file_ctx) < 0) {
+                    error = "cannot flush threaded EVE destination";
+                    goto rollback;
+                }
+            }
+        }
+    }
+
+    /* No EVE writer can see a partially applied set of switches. */
+    for (i = 0; i < count; i++) {
+        EveReloadChange *change = &changes[i];
+        ctx = change->ctx;
+        if (change->file_ctx != NULL) {
+            ctx->file_ctx = change->file_ctx;
+            change->file_ctx = NULL;
+            OutputJsonThreadCtx *thread;
+            TAILQ_FOREACH (thread, &ctx->reload_threads, reload_entry) {
+                thread->file_ctx = thread->reload_file_ctx;
+                thread->reload_file_ctx = NULL;
+            }
+        }
+        ctx->enabled = change->enabled;
+    }
+
+rollback:
+    for (i = 0; i < count; i++) {
+        if (changes[i].file_ctx != NULL) {
+            OutputJsonThreadCtx *thread;
+            TAILQ_FOREACH (thread, &changes[i].ctx->reload_threads, reload_entry)
+                thread->reload_file_ctx = NULL;
+            LogFileFreeCtx(changes[i].file_ctx);
+        }
+    }
+    SCRWLockUnlock(&eve_reload_lock);
+done:
+    SCFree(changes);
+    return error;
+}
+
 static void OutputJsonDeInitCtx(OutputCtx *output_ctx)
 {
     OutputJsonCtx *json_ctx = (OutputJsonCtx *)output_ctx->data;
+    if (json_ctx->reload_conf != NULL) {
+        DEBUG_VALIDATE_BUG_ON(!TAILQ_EMPTY(&json_ctx->reload_threads));
+        TAILQ_REMOVE(&eve_reload_instances, json_ctx, reload_entry);
+    }
     LogFileCtx *logfile_ctx = json_ctx->file_ctx;
-    if (logfile_ctx->dropped) {
+    if (logfile_ctx != NULL && logfile_ctx->dropped) {
         SCLogWarning("%" PRIu64 " events were dropped due to slow or "
                      "disconnected socket",
                 logfile_ctx->dropped);

@@ -38,12 +38,10 @@ OutputJsonThreadCtx *CreateEveThreadCtx(ThreadVars *t, OutputJsonCtx *ctx)
         goto error;
     }
 
-    thread->file_ctx = LogFileEnsureExists(t->id, ctx->file_ctx);
-    if (!thread->file_ctx) {
+    thread->ctx = ctx;
+    if (!OutputJsonAttachThread(t, thread)) {
         goto error;
     }
-
-    thread->ctx = ctx;
 
     return thread;
 
@@ -57,10 +55,9 @@ error:
 
 void FreeEveThreadCtx(OutputJsonThreadCtx *ctx)
 {
-    if (ctx != NULL && ctx->buffer != NULL) {
-        MemBufferFree(ctx->buffer);
-    }
     if (ctx != NULL) {
+        OutputJsonDetachThread(ctx);
+        MemBufferFree(ctx->buffer);
         SCFree(ctx);
     }
 }
@@ -93,31 +90,8 @@ TmEcode JsonLogThreadInit(ThreadVars *t, const void *initdata, void **data)
         return TM_ECODE_FAILED;
     }
 
-    OutputJsonThreadCtx *thread = SCCalloc(1, sizeof(*thread));
-    if (unlikely(thread == NULL)) {
-        return TM_ECODE_FAILED;
-    }
-
-    thread->buffer = MemBufferCreateNew(JSON_OUTPUT_BUFFER_SIZE);
-    if (unlikely(thread->buffer == NULL)) {
-        goto error_exit;
-    }
-
-    thread->ctx = ((OutputCtx *)initdata)->data;
-    thread->file_ctx = LogFileEnsureExists(t->id, thread->ctx->file_ctx);
-    if (!thread->file_ctx) {
-        goto error_exit;
-    }
-
-    *data = (void *)thread;
-    return TM_ECODE_OK;
-
-error_exit:
-    if (thread->buffer) {
-        MemBufferFree(thread->buffer);
-    }
-    SCFree(thread);
-    return TM_ECODE_FAILED;
+    *data = CreateEveThreadCtx(t, ((const OutputCtx *)initdata)->data);
+    return *data != NULL ? TM_ECODE_OK : TM_ECODE_FAILED;
 }
 
 TmEcode JsonLogThreadDeinit(ThreadVars *t, void *data)

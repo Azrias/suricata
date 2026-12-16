@@ -53,6 +53,7 @@ The set of existing commands is the following:
 * conf-get: get configuration item (see example below)
 * dump-counters: dump Suricata's performance counters
 * reopen-log-files: reopen log files (to be run after external log rotation)
+* reload-loggers: apply changed ``enabled`` settings for configured EVE instances
 * ruleset-reload-rules: reload ruleset and wait for completion
 * ruleset-reload-nonblocking: reload ruleset and proceed without waiting
 * ruleset-reload-time: return time of last reload

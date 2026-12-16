@@ -79,6 +79,7 @@
 #include "app-layer-htp-range.h"
 
 #include "output.h"
+#include "output-json.h"
 #include "output-filestore.h"
 
 #include "respond-reject.h"
@@ -226,6 +227,8 @@ bool g_stats_eps_per_app_proto_errors = false;
 
 /** Suricata instance */
 SCInstance suricata;
+static SCConfNode *reload_output_overrides;
+static int CopyFinalConfig(const SCConfNode *source, SCConfNode *target);
 
 int SuriHasSigFile(void)
 {
@@ -470,6 +473,10 @@ void GlobalsDestroy(void)
     MpmHSGlobalCleanup();
 #endif
 
+    if (reload_output_overrides != NULL) {
+        SCConfNodeFree(reload_output_overrides);
+        reload_output_overrides = NULL;
+    }
     SCConfDeInit();
 
     DetectParseFreeRegexes();
@@ -1069,6 +1076,19 @@ TmEcode SCLoadYamlConfig(void)
     if (suri->conf_filename == NULL)
         suri->conf_filename = DEFAULT_CONF_FILE;
 
+    /* Once YAML is parsed, final parent nodes may contain values from YAML.
+     * Save the original overrides so they can be applied to a fresh tree. */
+    if (SCConfGetNode("outputs") != NULL && reload_output_overrides == NULL) {
+        SCConfNode *overrides = SCConfNodeNew();
+        if (overrides == NULL)
+            SCReturnInt(TM_ECODE_FAILED);
+        if (CopyFinalConfig(SCConfGetRootNode(), overrides) < 0) {
+            SCConfNodeFree(overrides);
+            SCReturnInt(TM_ECODE_FAILED);
+        }
+        reload_output_overrides = overrides;
+    }
+
     if (SCConfYamlLoadFile(suri->conf_filename) != 0) {
         /* Error already displayed. */
         SCReturnInt(TM_ECODE_FAILED);
@@ -1082,6 +1102,66 @@ TmEcode SCLoadYamlConfig(void)
     }
 
     SCReturnInt(TM_ECODE_OK);
+}
+
+/* Seed a private YAML tree with the final values supplied at startup. */
+static int CopyFinalConfig(const SCConfNode *source, SCConfNode *target)
+{
+    const SCConfNode *node;
+    TAILQ_FOREACH (node, &source->head, next) {
+        SCConfNode *copy = SCConfNodeNew();
+        if (copy == NULL)
+            return -1;
+        copy->parent = target;
+        TAILQ_INSERT_TAIL(&target->head, copy, next);
+        if (CopyFinalConfig(node, copy) < 0)
+            return -1;
+        if (!node->final && TAILQ_EMPTY(&copy->head)) {
+            TAILQ_REMOVE(&target->head, copy, next);
+            SCConfNodeFree(copy);
+            continue;
+        }
+        copy->name = SCStrdup(node->name);
+        if (copy->name == NULL)
+            return -1;
+        if (node->final && node->val != NULL) {
+            copy->val = SCStrdup(node->val);
+            if (copy->val == NULL)
+                return -1;
+        }
+        copy->final = node->final;
+    }
+    return 0;
+}
+
+const char *SCReloadOutputConfig(void)
+{
+    if (suricata.conf_filename == NULL || SCRunmodeGet() == RUNMODE_UNIX_SOCKET) {
+        return "reload-loggers requires an active capture with a startup YAML configuration";
+    }
+
+    SCConfNode *root = SCConfNodeNew();
+    if (root == NULL)
+        return "cannot allocate reload configuration";
+
+    const char *error = "cannot read startup YAML configuration";
+    if (reload_output_overrides != NULL && CopyFinalConfig(reload_output_overrides, root) < 0) {
+        error = "cannot copy startup output overrides";
+        goto done;
+    }
+
+    if (SCConfYamlLoadFileInto(suricata.conf_filename, root) < 0)
+        goto done;
+    if (suricata.additional_configs != NULL) {
+        for (const char **path = suricata.additional_configs; *path != NULL; path++) {
+            if (SCConfYamlHandleInclude(root, *path) < 0)
+                goto done;
+        }
+    }
+    error = OutputJsonReload(SCConfNodeLookupChild(root, "outputs"));
+done:
+    SCConfNodeFree(root);
+    return error;
 }
 
 static TmEcode ParseInterfacesList(const int runmode, char *pcap_dev)

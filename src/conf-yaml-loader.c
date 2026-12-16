@@ -43,7 +43,7 @@
 #define DEFAULT_NAME_LEN 16
 
 #define MANGLE_ERRORS_MAX 10
-static int mangle_errors = 0;
+static thread_local int mangle_errors;
 
 static char *conf_dirname = NULL;
 
@@ -486,12 +486,11 @@ static int ConfYamlParse(
  *
  * \retval 0 on success, -1 on failure.
  */
-int SCConfYamlLoadFile(const char *filename)
+int SCConfYamlLoadFileInto(const char *filename, SCConfNode *root)
 {
     FILE *infile;
     yaml_parser_t parser;
     int ret;
-    SCConfNode *root = SCConfGetRootNode();
 
     if (yaml_parser_initialize(&parser) != 1) {
         SCLogError("failed to initialize yaml parser.");
@@ -527,6 +526,11 @@ int SCConfYamlLoadFile(const char *filename)
     fclose(infile);
 
     return ret;
+}
+
+int SCConfYamlLoadFile(const char *filename)
+{
+    return SCConfYamlLoadFileInto(filename, SCConfGetRootNode());
 }
 
 /**

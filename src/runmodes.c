@@ -46,8 +46,10 @@
 #include "runmode-windivert.h"
 #include "util-misc.h"
 #include "util-plugin.h"
+#include "util-conf.h"
 
 #include "output.h"
+#include "output-eve-reload.h"
 
 #include "tmqh-flow.h"
 #include "flow-manager.h"
@@ -574,6 +576,7 @@ bool IsRunModeOffline(enum SCRunModes run_mode_to_check)
 void RunModeShutDown(void)
 {
     RunOutputFreeList();
+    EveReloadShutdown();
 
     OutputPacketShutdown();
     OutputTxShutdown();
@@ -773,10 +776,12 @@ extern bool g_filedata_logger_enabled;
 void RunModeInitializeOutputs(void)
 {
     SCConfNode *outputs = SCConfGetNode("outputs");
-    if (outputs == NULL) {
-        /* No "outputs" section in the configuration. */
+    bool reload_eve = false;
+#if defined(BUILD_UNIX_SOCKET) && defined(HAVE_SYS_UN_H)
+    reload_eve = SCRunmodeGet() != RUNMODE_UNIX_SOCKET && ConfUnixSocketIsEnable();
+#endif
+    if (outputs == NULL && !reload_eve)
         return;
-    }
 
     SCConfNode *output, *output_config;
     const char *enabled;
@@ -786,7 +791,26 @@ void RunModeInitializeOutputs(void)
     // g_alproto_max is set to its final value
     LoggerId logger_bits[g_alproto_max];
     memset(logger_bits, 0, g_alproto_max * sizeof(LoggerId));
-    TAILQ_FOREACH(output, &outputs->head, next) {
+    if (reload_eve) {
+        if (!EveReloadStart(outputs))
+            FatalError("unable to configure reloadable EVE output");
+        /* Reserve the EVE logger IDs and thread slots at startup. An inactive
+         * transaction logger still advances its slot at the normal logging
+         * opportunity, so later enabling it does not replay the transaction. */
+        OutputModule *module;
+        TAILQ_FOREACH (module, &output_modules, entries) {
+            if (module->parent_name == NULL || strcmp(module->parent_name, "eve-log") != 0)
+                continue;
+            OutputModule wrapped = *module;
+            if (EveReloadWrapModule(&wrapped))
+                SetupOutput(module->name, &wrapped, (OutputCtx *)module, logger_bits);
+        }
+    }
+
+    for (output = outputs != NULL ? TAILQ_FIRST(&outputs->head) : NULL; output != NULL;
+            output = TAILQ_NEXT(output, next)) {
+        if (reload_eve && strcmp(output->val, "eve-log") == 0)
+            continue;
 
         output_config = SCConfNodeLookupChild(output, output->val);
         if (output_config == NULL) {

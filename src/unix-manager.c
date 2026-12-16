@@ -948,6 +948,13 @@ static TmEcode UnixManagerReopenLogFiles(json_t *cmd, json_t *server_msg, void *
     SCReturnInt(TM_ECODE_OK);
 }
 
+static TmEcode UnixManagerReloadLoggers(json_t *cmd, json_t *server_msg, void *data)
+{
+    const char *error = SCReloadOutputConfig();
+    json_object_set_new(server_msg, "message", json_string(error != NULL ? error : "done"));
+    return error != NULL ? TM_ECODE_FAILED : TM_ECODE_OK;
+}
+
 #if 0
 TmEcode UnixManagerReloadRules(json_t *cmd,
                                json_t *server_msg, void *data)
@@ -1113,6 +1120,7 @@ int UnixManagerInit(void)
     UnixManagerRegisterCommand("remove-hostbit", UnixSocketHostbitRemove, &command, UNIX_CMD_TAKE_ARGS);
     UnixManagerRegisterCommand("list-hostbit", UnixSocketHostbitList, &command, UNIX_CMD_TAKE_ARGS);
     UnixManagerRegisterCommand("reopen-log-files", UnixManagerReopenLogFiles, NULL, 0);
+    UnixManagerRegisterCommand("reload-loggers", UnixManagerReloadLoggers, NULL, 0);
     UnixManagerRegisterCommand("memcap-set", UnixSocketSetMemcap, &command, UNIX_CMD_TAKE_ARGS);
     UnixManagerRegisterCommand("memcap-show", UnixSocketShowMemcap, &command, UNIX_CMD_TAKE_ARGS);
     UnixManagerRegisterCommand("memcap-list", UnixSocketShowAllMemcap, NULL, 0);

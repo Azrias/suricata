@@ -427,6 +427,9 @@ error:
  */
 static OutputInitResult JsonAnomalyLogInitCtxSub(SCConfNode *conf, OutputCtx *parent_ctx)
 {
+    const OutputJsonCtx *parent = parent_ctx->data;
+    if (parent->reload_managed)
+        return JsonAnomalyLogInitCtxHelper(conf, parent_ctx);
 
     if (!OutputAnomalyLoggerEnable()) {
         OutputInitResult result = { NULL, false };

@@ -63,6 +63,7 @@
 
 typedef struct JsonDropOutputCtx_ {
     uint8_t flags;
+    bool flows_start;
     OutputJsonCtx *eve_ctx;
 } JsonDropOutputCtx;
 
@@ -70,9 +71,6 @@ typedef struct JsonDropLogThread_ {
     JsonDropOutputCtx *drop_ctx;
     OutputJsonThreadCtx *ctx;
 } JsonDropLogThread;
-
-/* default to true as this has been the default behavior for a long time */
-static int g_droplog_flows_start = 1;
 
 /**
  * \brief   Log the dropped packets in netfilter format when engine is running
@@ -244,9 +242,9 @@ static void JsonDropOutputCtxFree(JsonDropOutputCtx *drop_ctx)
 
 static void JsonDropLogDeInitCtxSub(OutputCtx *output_ctx)
 {
-    OutputDropLoggerDisable();
-
     JsonDropOutputCtx *drop_ctx = output_ctx->data;
+    if (!drop_ctx->eve_ctx->reload_managed)
+        OutputDropLoggerDisable();
     SCFree(drop_ctx);
     SCLogDebug("cleaning up sub output_ctx %p", output_ctx);
     SCFree(output_ctx);
@@ -255,13 +253,12 @@ static void JsonDropLogDeInitCtxSub(OutputCtx *output_ctx)
 static OutputInitResult JsonDropLogInitCtxSub(SCConfNode *conf, OutputCtx *parent_ctx)
 {
     OutputInitResult result = { NULL, false };
-    if (OutputDropLoggerEnable() != 0) {
+    OutputJsonCtx *ajt = parent_ctx->data;
+    if (!ajt->reload_managed && OutputDropLoggerEnable() != 0) {
         SCLogError("only one 'drop' logger "
                    "can be enabled");
         return result;
     }
-
-    OutputJsonCtx *ajt = parent_ctx->data;
 
     JsonDropOutputCtx *drop_ctx = SCCalloc(1, sizeof(*drop_ctx));
     if (drop_ctx == NULL)
@@ -273,6 +270,7 @@ static OutputInitResult JsonDropLogInitCtxSub(SCConfNode *conf, OutputCtx *paren
         return result;
     }
 
+    drop_ctx->flows_start = true;
     if (conf) {
         const char *extended = SCConfNodeLookupChildValue(conf, "alerts");
         if (extended != NULL) {
@@ -283,9 +281,9 @@ static OutputInitResult JsonDropLogInitCtxSub(SCConfNode *conf, OutputCtx *paren
         extended = SCConfNodeLookupChildValue(conf, "flows");
         if (extended != NULL) {
             if (strcasecmp(extended, "start") == 0) {
-                g_droplog_flows_start = 1;
+                drop_ctx->flows_start = true;
             } else if (strcasecmp(extended, "all") == 0) {
-                g_droplog_flows_start = 0;
+                drop_ctx->flows_start = false;
             } else {
                 SCLogWarning("valid options for "
                              "'flow' are 'start' and 'all'");
@@ -329,7 +327,7 @@ static int JsonDropLogger(ThreadVars *tv, void *thread_data, const Packet *p)
     if (r < 0)
         return -1;
 
-    if (!g_droplog_flows_start)
+    if (!td->drop_ctx->flows_start)
         return 0;
 
     if (p->flow) {
@@ -353,6 +351,7 @@ static int JsonDropLogger(ThreadVars *tv, void *thread_data, const Packet *p)
  */
 static bool JsonDropLogCondition(ThreadVars *tv, void *data, const Packet *p)
 {
+    const JsonDropLogThread *thread = data;
     if (!EngineModeIsIPS()) {
         SCLogDebug("engine is not running in inline mode, so returning");
         return false;
@@ -366,7 +365,7 @@ static bool JsonDropLogCondition(ThreadVars *tv, void *data, const Packet *p)
         return false;
     }
 
-    if (g_droplog_flows_start && p->flow != NULL) {
+    if (thread->drop_ctx->flows_start && p->flow != NULL) {
         bool ret = false;
 
         /* for a flow that will be dropped fully, log just once per direction */

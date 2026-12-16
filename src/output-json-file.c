@@ -341,7 +341,8 @@ static OutputInitResult OutputFileLogInitSub(SCConfNode *conf, OutputCtx *parent
     output_ctx->data = output_file_ctx;
     output_ctx->DeInit = OutputFileLogDeinitSub;
 
-    FileForceTrackingEnable();
+    if (!ojc->reload_managed)
+        FileForceTrackingEnable();
     result.ctx = output_ctx;
     result.ok = true;
     return result;

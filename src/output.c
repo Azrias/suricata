@@ -39,6 +39,7 @@
 #include "util-error.h"
 #include "util-debug.h"
 #include "output.h"
+#include "output-eve-reload.h"
 #include "output-eve.h"
 
 #include "alert-fastlog.h"
@@ -793,6 +794,7 @@ void SCOnLoggingReady(void)
 
 TmEcode OutputLoggerLog(ThreadVars *tv, Packet *p, void *thread_data)
 {
+    EveReloadReadLock();
     LoggerThreadStore *thread_store = (LoggerThreadStore *)thread_data;
     RootLogger *logger = TAILQ_FIRST(&active_loggers);
     LoggerThreadStoreNode *thread_store_node = TAILQ_FIRST(thread_store);
@@ -802,6 +804,7 @@ TmEcode OutputLoggerLog(ThreadVars *tv, Packet *p, void *thread_data)
         logger = TAILQ_NEXT(logger, entries);
         thread_store_node = TAILQ_NEXT(thread_store_node, entries);
     }
+    EveReloadReadUnlock();
     return TM_ECODE_OK;
 }
 

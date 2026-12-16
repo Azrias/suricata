@@ -112,6 +112,20 @@
 
    Reopen log files to be run after external log rotation.
 
+.. describe:: reload-loggers
+
+   Read the startup YAML and its includes, then replace the active EVE
+   configuration. Command-line overrides still apply. The command can change
+   EVE instances, event types, settings, and supported destinations.
+   Replacement files must use append mode. The command flushes the old
+   buffers before swapping configurations and preserves the previous
+   configuration on failure. Active flows continue without replaying records.
+
+   Runtime replacement supports regular files, connected Unix sockets,
+   synchronous Redis connections, and the built-in null sink. Asynchronous
+   Redis, other modular filetypes, and process-wide forced file extraction
+   settings require a restart.
+
 .. describe:: memcap-set <config> <memcap>
 
    Update memcap value of a specified item.

@@ -233,6 +233,7 @@ void SuricataShutdown(void);
 int InitGlobal(void);
 void GlobalsDestroy(void);
 int PostConfLoadedSetup(SCInstance *suri);
+const char *SCReloadOutputConfig(void);
 void PostConfLoadedDetectSetup(SCInstance *suri);
 int SCFinalizeRunMode(int argc);
 TmEcode SCParseCommandLine(int argc, char **argv);

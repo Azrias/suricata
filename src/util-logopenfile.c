@@ -470,7 +470,8 @@ bool SCLogOpenThreadedFile(const char *log_path, const char *append, LogFileCtx 
         parent_ctx->threads->ht = HashTableInit(255, ThreadLogFileHashFunc,
                 ThreadLogFileHashCompareFunc, ThreadLogFileHashFreeFunc);
         if (!parent_ctx->threads->ht) {
-            FatalError("Unable to initialize thread/entry hash table");
+            SCLogError("Unable to initialize thread/entry hash table");
+            goto error_exit;
         }
 
         parent_ctx->threads->append = SCStrdup(append == NULL ? DEFAULT_LOG_MODE_APPEND : append);
@@ -545,8 +546,12 @@ static FILE *SCLogOpenFileFp(
         setbuf(ret, NULL);
         SCLogConfig("Setting output to %s non-buffered", filename);
     } else {
-        if (setvbuf(ret, NULL, _IOFBF, buffer_size) < 0)
-            FatalError("unable to set %s to buffered: %d", filename, buffer_size);
+        if (setvbuf(ret, NULL, _IOFBF, buffer_size) != 0) {
+            SCLogError("unable to set %s to buffered: %d", filename, buffer_size);
+            fclose(ret);
+            ret = NULL;
+            goto error_exit;
+        }
         SCLogConfig("Setting output to %s buffered [limit %d bytes]", filename, buffer_size);
     }
 
@@ -620,7 +625,8 @@ int SCConfLogOpenGeneric(
             log_ctx->rotate_unit = LOGFILE_ROTATE_ON_FIXED_PERIOD;
             log_ctx->rotate_interval = SCParseTimeSizeString(rotate_int);
             if (log_ctx->rotate_interval == 0) {
-                FatalError("invalid rotate-interval value");
+                SCLogError("invalid rotate-interval value");
+                return -1;
             }
         }
         LogFileRotateArm(log_ctx, time(NULL));
@@ -639,9 +645,8 @@ int SCConfLogOpenGeneric(
     if (buffer_size_value != NULL) {
         uint32_t value;
         if (ParseSizeStringU32(buffer_size_value, &value) < 0) {
-            FatalError("Error parsing "
-                       "buffer-size - %s. Killing engine",
-                    buffer_size_value);
+            SCLogError("Error parsing buffer-size: %s", buffer_size_value);
+            return -1;
         }
         buffer_size = value;
     }
@@ -684,7 +689,8 @@ int SCConfLogOpenGeneric(
 #ifdef BUILD_WITH_UNIXSOCKET
     if (log_ctx->threaded) {
         if (strcasecmp(filetype, "unix_stream") == 0 || strcasecmp(filetype, "unix_dgram") == 0) {
-            FatalError("Socket file types do not support threaded output");
+            SCLogError("Socket file types do not support threaded output");
+            return -1;
         }
     }
 #endif
@@ -818,26 +824,28 @@ LogFileCtx *LogFileNewCtx(void)
  * Each thread -- identified by its operating system thread-id -- has its
  * own file entry that includes a file pointer.
  */
-static ThreadLogFileHashEntry *LogFileThread2Slot(LogThreadedFileCtx *parent, ThreadId thread_id)
+static ThreadLogFileHashEntry *LogFileThread2Slot(
+        LogThreadedFileCtx *parent, ThreadId thread_id, int64_t system_thread_id)
 {
     ThreadLogFileHashEntry thread_hash_entry;
 
     /* Check hash table for thread id*/
-    thread_hash_entry.thread_id = SCGetThreadIdLong();
+    thread_hash_entry.thread_id = system_thread_id;
     ThreadLogFileHashEntry *ent =
             HashTableLookup(parent->ht, &thread_hash_entry, sizeof(thread_hash_entry));
 
     if (!ent) {
         ent = SCCalloc(1, sizeof(*ent));
         if (!ent) {
-            FatalError("Unable to allocate thread/hash-entry entry");
+            return NULL;
         }
         ent->thread_id = thread_hash_entry.thread_id;
         ent->internal_thread_id = thread_id;
         SCLogDebug(
                 "Trying to add thread %" PRIi64 " to entry %d", ent->thread_id, ent->slot_number);
         if (0 != HashTableAdd(parent->ht, ent, 0)) {
-            FatalError("Unable to add thread/hash-entry mapping");
+            SCFree(ent);
+            return NULL;
         }
     }
     return ent;
@@ -847,7 +855,22 @@ static ThreadLogFileHashEntry *LogFileThread2Slot(LogThreadedFileCtx *parent, Th
  * \param parent_ctx
  * \retval LogFileCtx * pointer if successful; NULL otherwise
  */
+static thread_local int64_t init_system_thread_id;
+
+void LogFileSetInitThread(int64_t system_thread_id)
+{
+    init_system_thread_id = system_thread_id;
+}
+
 LogFileCtx *LogFileEnsureExists(ThreadId thread_id, LogFileCtx *parent_ctx)
+{
+    const int64_t system_thread_id =
+            init_system_thread_id != 0 ? init_system_thread_id : SCGetThreadIdLong();
+    return LogFileEnsureExistsForThread(thread_id, system_thread_id, parent_ctx);
+}
+
+LogFileCtx *LogFileEnsureExistsForThread(
+        ThreadId thread_id, int64_t system_thread_id, LogFileCtx *parent_ctx)
 {
     /* threaded output disabled */
     if (!parent_ctx->threaded)
@@ -856,7 +879,12 @@ LogFileCtx *LogFileEnsureExists(ThreadId thread_id, LogFileCtx *parent_ctx)
     LogFileCtx *ret_ctx = NULL;
     SCMutexLock(&parent_ctx->threads->mutex);
     /* Find this thread's entry */
-    ThreadLogFileHashEntry *entry = LogFileThread2Slot(parent_ctx->threads, thread_id);
+    ThreadLogFileHashEntry *entry =
+            LogFileThread2Slot(parent_ctx->threads, thread_id, system_thread_id);
+    if (entry == NULL) {
+        SCMutexUnlock(&parent_ctx->threads->mutex);
+        return NULL;
+    }
     SCLogDebug("%s: Adding reference for thread %" PRIi64
                " (local thread id %d) to file %s [ctx %p]",
             t_thread_name, SCGetThreadIdLong(), thread_id, parent_ctx->filename, parent_ctx);
@@ -905,9 +933,8 @@ static bool LogFileThreadedName(
 
     const char *base = SCBasename(original_name);
     if (!base) {
-        FatalError("Invalid filename for threaded mode \"%s\"; "
-                   "no basename found.",
-                original_name);
+        SCLogError("Invalid filename for threaded mode \"%s\"; no basename found.", original_name);
+        return false;
     }
 
     /* Check if basename has an extension */
@@ -929,9 +956,11 @@ static bool LogFileThreadedName(
         if (strlen(tname) && strlen(ext)) {
             snprintf(threaded_name, len, "%s.%u.%s", tname, unique_id, ext);
         } else {
-            FatalError("Invalid filename for threaded mode \"%s\"; "
+            SCLogError("Invalid filename for threaded mode \"%s\"; "
                        "filenames must include an extension, e.g: \"name.ext\"",
                     original_name);
+            SCFree(tname);
+            return false;
         }
         SCFree(tname);
     } else {
@@ -1089,6 +1118,63 @@ void LogFileFlush(LogFileCtx *file_ctx)
 {
     SCLogDebug("%s: bytes-to-flush %ld", file_ctx->filename, file_ctx->bytes_since_last_flush);
     file_ctx->Flush(file_ctx);
+}
+
+int LogFileFlushRegular(LogFileCtx *file_ctx)
+{
+    if (file_ctx->type != LOGFILE_TYPE_FILE || file_ctx->threaded)
+        return 0;
+
+    SCMutexLock(&file_ctx->fp_mutex);
+    int result = file_ctx->fp != NULL ? SCFflushUnlocked(file_ctx->fp) : -1;
+    if (result == 0)
+        file_ctx->bytes_since_last_flush = 0;
+    SCMutexUnlock(&file_ctx->fp_mutex);
+    return result;
+}
+
+bool LogFileReloadReady(LogFileCtx *file_ctx)
+{
+#ifdef HAVE_LIBHIREDIS
+    if (file_ctx->type == LOGFILE_TYPE_REDIS)
+        return SCLogRedisReadyForReload(file_ctx);
+#endif
+    if (file_ctx->is_sock)
+        return file_ctx->fp != NULL;
+    return true;
+}
+
+int LogFileFlushDestination(LogFileCtx *file_ctx)
+{
+#ifdef HAVE_LIBHIREDIS
+    if (file_ctx->type == LOGFILE_TYPE_REDIS) {
+        SCMutexLock(&file_ctx->fp_mutex);
+        const int result = SCLogRedisFlushForReload(file_ctx);
+        SCMutexUnlock(&file_ctx->fp_mutex);
+        return result;
+    }
+#endif
+    return LogFileFlushRegular(file_ctx);
+}
+
+static void LogFileFlushLeaf(void *entry, void *aux)
+{
+    ThreadLogFileHashEntry *leaf = entry;
+    bool *ok = aux;
+    if (leaf->ctx != NULL && LogFileFlushRegular(leaf->ctx) < 0)
+        *ok = false;
+}
+
+bool LogFileFlushTree(LogFileCtx *file_ctx)
+{
+    if (!file_ctx->threaded)
+        return LogFileFlushDestination(file_ctx) == 0;
+
+    bool ok = true;
+    SCMutexLock(&file_ctx->threads->mutex);
+    HashTableIterate(file_ctx->threads->ht, LogFileFlushLeaf, &ok);
+    SCMutexUnlock(&file_ctx->threads->mutex);
+    return ok;
 }
 
 /**

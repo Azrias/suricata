@@ -80,6 +80,8 @@ typedef struct OutputJsonCtx_ {
     OutputJsonCommonSettings cfg;
     HttpXFFCfg *xff_cfg;
     SCEveFileType *filetype;
+    int64_t sensor_id;
+    bool reload_managed;
 } OutputJsonCtx;
 
 typedef struct OutputJsonThreadCtx_ {
@@ -103,6 +105,7 @@ int OutputJSONBuffer(json_t *js, LogFileCtx *file_ctx, MemBuffer **buffer);
 void OutputJsonBuilderBuffer(
         ThreadVars *tv, const Packet *p, Flow *f, SCJsonBuilder *js, OutputJsonThreadCtx *ctx);
 OutputInitResult OutputJsonInitCtx(SCConfNode *);
+bool OutputJsonFlushGeneration(OutputJsonCtx *);
 
 OutputInitResult OutputJsonLogInitSub(SCConfNode *conf, OutputCtx *parent_ctx);
 TmEcode JsonLogThreadInit(ThreadVars *t, const void *initdata, void **data);

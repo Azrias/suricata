@@ -345,6 +345,7 @@ noinst_HEADERS = \
 	log-tlsstore.h \
 	output-eve-bindgen.h \
 	output-eve-null.h \
+	output-eve-reload.h \
 	output-eve-stream.h \
 	output-eve-syslog.h \
 	output-eve.h \
@@ -916,6 +917,7 @@ libsuricata_c_a_SOURCES = \
 	log-tcp-data.c \
 	log-tlsstore.c \
 	output-eve-null.c \
+	output-eve-reload.c \
 	output-eve-stream.c \
 	output-eve-syslog.c \
 	output-eve.c \

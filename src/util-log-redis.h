@@ -87,6 +87,8 @@ typedef struct SCLogRedisContext_ {
 void SCLogRedisInit(void);
 int SCConfLogOpenRedis(SCConfNode *, void *);
 int LogFileWriteRedis(void *, const char *, size_t);
+bool SCLogRedisReadyForReload(void *);
+int SCLogRedisFlushForReload(void *);
 
 #endif /* HAVE_LIBHIREDIS */
 #endif /* SURICATA_UTIL_LOG_REDIS_H */

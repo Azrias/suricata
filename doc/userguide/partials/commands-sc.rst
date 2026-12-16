@@ -112,6 +112,16 @@
 
    Reopen log files to be run after external log rotation.
 
+.. describe:: reload-loggers
+
+   Read the startup YAML and its includes, then apply changes to the ``enabled``
+   setting of existing EVE instances. Command-line overrides still apply.
+   An EVE instance declared with ``enabled: no`` opens its destination on first
+   enable. A regular file opened during reload must use append mode.
+   Disabling an instance flushes its buffered file or synchronous Redis records
+   before the command returns. An asynchronous Redis destination requires a
+   restart. A failed reload keeps the previous enable settings.
+
 .. describe:: memcap-set <config> <memcap>
 
    Update memcap value of a specified item.

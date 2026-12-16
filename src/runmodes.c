@@ -46,8 +46,10 @@
 #include "runmode-windivert.h"
 #include "util-misc.h"
 #include "util-plugin.h"
+#include "util-conf.h"
 
 #include "output.h"
+#include "output-json.h"
 
 #include "tmqh-flow.h"
 #include "flow-manager.h"
@@ -782,6 +784,10 @@ void RunModeInitializeOutputs(void)
     const char *enabled;
     char tls_log_enabled = 0;
     char tls_store_present = 0;
+    bool reload_eve = false;
+#if defined(BUILD_UNIX_SOCKET) && defined(HAVE_SYS_UN_H)
+    reload_eve = SCRunmodeGet() != RUNMODE_UNIX_SOCKET && ConfUnixSocketIsEnable();
+#endif
 
     // g_alproto_max is set to its final value
     LoggerId logger_bits[g_alproto_max];
@@ -799,7 +805,9 @@ void RunModeInitializeOutputs(void)
         }
 
         enabled = SCConfNodeLookupChildValue(output_config, "enabled");
-        if (enabled == NULL || !SCConfValIsTrue(enabled)) {
+        const bool output_enabled = enabled != NULL && SCConfValIsTrue(enabled);
+        const bool reloadable = reload_eve && strcmp(output->val, "eve-log") == 0;
+        if (!output_enabled && !reloadable) {
             continue;
         }
 
@@ -836,7 +844,9 @@ void RunModeInitializeOutputs(void)
 
             OutputCtx *output_ctx = NULL;
             if (module->InitFunc != NULL) {
-                OutputInitResult r = module->InitFunc(output_config);
+                OutputInitResult r =
+                        reloadable ? OutputJsonInitReloadable(output_config, output_enabled)
+                                   : module->InitFunc(output_config);
                 if (!r.ok) {
                     FatalErrorOnInit("output module \"%s\": setup failed", output->val);
                     continue;

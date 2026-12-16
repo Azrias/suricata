@@ -52,11 +52,19 @@ static void SCLogFileCloseRedis(LogFileCtx *log_ctx);
 /**
  * \brief SCLogRedisInit() - Initializes global stuff before threads
  */
+#ifdef HAVE_LIBEVENT_PTHREADS
+static void SCLogRedisInitLibevent(void)
+{
+    evthread_use_pthreads();
+}
+#endif
+
 void SCLogRedisInit(void)
 {
 #ifdef HAVE_LIBEVENT_PTHREADS
-    evthread_use_pthreads();
-#endif /* HAVE_LIBEVENT_PTHREADS */
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, SCLogRedisInitLibevent);
+#endif
 }
 
 /** \brief SCLogRedisContextAlloc() - Allocates and initializes redis context
@@ -65,7 +73,7 @@ static SCLogRedisContext *SCLogRedisContextAlloc(void)
 {
     SCLogRedisContext* ctx = (SCLogRedisContext*) SCCalloc(1, sizeof(SCLogRedisContext));
     if (ctx == NULL) {
-        FatalError("Unable to allocate redis context");
+        return NULL;
     }
     ctx->sync = NULL;
 #if HAVE_LIBEVENT
@@ -90,7 +98,7 @@ static SCLogRedisContext *SCLogRedisContextAsyncAlloc(void)
 {
     SCLogRedisContext* ctx = (SCLogRedisContext*) SCCalloc(1, sizeof(SCLogRedisContext));
     if (unlikely(ctx == NULL)) {
-        FatalError("Unable to allocate redis context");
+        return NULL;
     }
 
     ctx->sync = NULL;
@@ -586,7 +594,8 @@ int SCConfLogOpenRedis(SCConfNode *redis_node, void *lf_ctx)
     LogFileCtx *log_ctx = lf_ctx;
 
     if (log_ctx->threaded) {
-        FatalError("redis does not support threaded output");
+        SCLogError("redis does not support threaded output");
+        return -1;
     }
 
     const char *redis_port = NULL;
@@ -674,22 +683,20 @@ int SCConfLogOpenRedis(SCConfNode *redis_node, void *lf_ctx)
             maxlen integer formatted as a string */
             log_ctx->redis_setup.stream_format = SCCalloc(100, sizeof(char));
             if (unlikely(log_ctx->redis_setup.stream_format == NULL)) {
-                FatalError("Unable to allocate redis stream format");
+                return -1;
             }
             snprintf(log_ctx->redis_setup.stream_format, 100, redis_stream_format_maxlen_tmpl, "%s",
                     "%s", exact ? '=' : '~', maxlen, "%s");
             log_ctx->redis_setup.format = log_ctx->redis_setup.stream_format;
         }
     } else {
-        FatalError("Invalid redis mode: %s", redis_mode);
+        SCLogError("Invalid redis mode: %s", redis_mode);
+        return -1;
     }
 
-    /* store server params for reconnection */
-    if (!log_ctx->redis_setup.server) {
-        FatalError("Error allocating redis server string");
-    }
     if (StringParseUint16(&log_ctx->redis_setup.port, 10, 0, (const char *)redis_port) < 0) {
-        FatalError("Invalid value for redis port: %s", redis_port);
+        SCLogError("Invalid value for redis port: %s", redis_port);
+        return -1;
     }
     log_ctx->Close = SCLogFileCloseRedis;
 
@@ -700,9 +707,45 @@ int SCConfLogOpenRedis(SCConfNode *redis_node, void *lf_ctx)
 #endif /*HAVE_LIBEVENT*/
     if (! is_async) {
         log_ctx->redis = SCLogRedisContextAlloc();
-        SCConfLogReopenSyncRedis(log_ctx);
+        if (log_ctx->redis != NULL)
+            SCConfLogReopenSyncRedis(log_ctx);
     }
-    return 0;
+    return log_ctx->redis != NULL ? 0 : -1;
+}
+
+bool SCLogRedisReadyForReload(void *lf_ctx)
+{
+    const LogFileCtx *file = lf_ctx;
+    const SCLogRedisContext *ctx = file->redis;
+    return !file->redis_setup.is_async && ctx != NULL && ctx->sync != NULL;
+}
+
+int SCLogRedisFlushForReload(void *lf_ctx)
+{
+    LogFileCtx *file = lf_ctx;
+    SCLogRedisContext *ctx = file->redis;
+    if (file->redis_setup.is_async)
+        return -1;
+    if (ctx == NULL || ctx->batch_count == 0)
+        return 0;
+    if (ctx->sync == NULL)
+        return -1;
+
+    int status = 0;
+    while (ctx->batch_count > 0) {
+        redisReply *reply = NULL;
+        const int result = redisGetReply(ctx->sync, (void **)&reply);
+        ctx->batch_count--;
+        if (result != REDIS_OK || reply == NULL || reply->type == REDIS_REPLY_ERROR)
+            status = -1;
+        if (reply != NULL)
+            freeReplyObject(reply);
+        if (result != REDIS_OK) {
+            ctx->batch_count = 0;
+            break;
+        }
+    }
+    return status;
 }
 
 /** \brief SCLogFileCloseRedis() Closes redis log more

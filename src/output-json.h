@@ -80,6 +80,11 @@ typedef struct OutputJsonCtx_ {
     OutputJsonCommonSettings cfg;
     HttpXFFCfg *xff_cfg;
     SCEveFileType *filetype;
+    int64_t sensor_id;
+    SCConfNode *reload_conf;
+    bool enabled;
+    TAILQ_HEAD(, OutputJsonThreadCtx_) reload_threads;
+    TAILQ_ENTRY(OutputJsonCtx_) reload_entry;
 } OutputJsonCtx;
 
 typedef struct OutputJsonThreadCtx_ {
@@ -87,6 +92,10 @@ typedef struct OutputJsonThreadCtx_ {
     LogFileCtx *file_ctx;
     MemBuffer *buffer;
     bool too_large_warning;
+    ThreadId thread_id;
+    int64_t system_thread_id;
+    LogFileCtx *reload_file_ctx;
+    TAILQ_ENTRY(OutputJsonThreadCtx_) reload_entry;
 } OutputJsonThreadCtx;
 
 json_t *SCJsonString(const char *val);
@@ -99,10 +108,14 @@ SCJsonBuilder *CreateEveHeader(const Packet *p, enum SCOutputJsonLogDirection di
         const char *event_type, JsonAddrInfo *addr, OutputJsonCtx *eve_ctx);
 SCJsonBuilder *CreateEveHeaderWithTxId(const Packet *p, enum SCOutputJsonLogDirection dir,
         const char *event_type, JsonAddrInfo *addr, uint64_t tx_id, OutputJsonCtx *eve_ctx);
-int OutputJSONBuffer(json_t *js, LogFileCtx *file_ctx, MemBuffer **buffer);
+int OutputJSONBuffer(json_t *js, OutputJsonThreadCtx *ctx);
 void OutputJsonBuilderBuffer(
         ThreadVars *tv, const Packet *p, Flow *f, SCJsonBuilder *js, OutputJsonThreadCtx *ctx);
 OutputInitResult OutputJsonInitCtx(SCConfNode *);
+OutputInitResult OutputJsonInitReloadable(SCConfNode *, bool);
+const char *OutputJsonReload(const SCConfNode *outputs);
+bool OutputJsonAttachThread(ThreadVars *, OutputJsonThreadCtx *);
+void OutputJsonDetachThread(OutputJsonThreadCtx *);
 
 OutputInitResult OutputJsonLogInitSub(SCConfNode *conf, OutputCtx *parent_ctx);
 TmEcode JsonLogThreadInit(ThreadVars *t, const void *initdata, void **data);

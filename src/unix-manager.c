@@ -21,6 +21,10 @@
  * \author Eric Leblond <eric@regit.org>
  */
 
+#if defined(_WIN32) && !defined(_WIN32_WINNT)
+#define _WIN32_WINNT 0x0601
+#endif
+
 #include "suricata-common.h"
 #include "unix-manager.h"
 #include "threads.h"
@@ -42,10 +46,14 @@
 #include "util-path.h"
 #include "util-profiling.h"
 
-#if (defined BUILD_UNIX_SOCKET) && (defined HAVE_SYS_UN_H) && (defined HAVE_SYS_STAT_H) && (defined HAVE_SYS_TYPES_H)
+#ifdef HAVE_COMMAND_TRANSPORT
+#ifdef OS_WIN32
+#include <sddl.h>
+#else
 #include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#endif
 
 #include "output.h"
 #include "output-json.h"
@@ -60,6 +68,18 @@
 #define SOCKET_PATH LOCAL_STATE_DIR "/run/suricata/"
 #define SOCKET_FILENAME "suricata-command.socket"
 #define SOCKET_TARGET SOCKET_PATH SOCKET_FILENAME
+
+#ifdef OS_WIN32
+#define PIPE_PREFIX "\\\\.\\pipe\\"
+#define PIPE_TARGET PIPE_PREFIX "suricata-command"
+#define COMMAND_PIPE_INSTANCES 16
+
+enum CommandPipeOperation {
+    PIPE_ACCEPTING,
+    PIPE_READING,
+    PIPE_WRITING,
+};
+#endif
 
 SCCtrlCondT unix_manager_ctrl_cond;
 SCCtrlMutex unix_manager_ctrl_mutex;
@@ -82,7 +102,17 @@ typedef struct Task_ {
 
 #define CLIENT_BUFFER_SIZE 4096
 typedef struct UnixClient_ {
+#ifdef OS_WIN32
+    HANDLE pipe;
+    OVERLAPPED io;
+    enum CommandPipeOperation operation;
+    bool already_connected;
+    char input[CLIENT_BUFFER_SIZE];
+    DWORD input_size;
+    DWORD output_offset;
+#else
     int fd;
+#endif
     MemBuffer *mbuf; /**< buffer for response construction */
     int version;
     TAILQ_ENTRY(UnixClient_) next;
@@ -90,15 +120,20 @@ typedef struct UnixClient_ {
 
 typedef struct UnixCommand_ {
     time_t start_timestamp;
+#ifdef OS_WIN32
+    UnixClient *pipes[COMMAND_PIPE_INSTANCES];
+#else
     int socket;
     struct sockaddr_un client_addr;
     int select_max;
     char sockettarget[PATH_MAX];
+    TAILQ_HEAD(, UnixClient_) clients;
+#endif
     TAILQ_HEAD(, Command_) commands;
     TAILQ_HEAD(, Task_) tasks;
-    TAILQ_HEAD(, UnixClient_) clients;
 } UnixCommand;
 
+#ifndef OS_WIN32
 /**
  * \brief Create a command unix socket on system
  *
@@ -113,12 +148,9 @@ static int UnixNew(UnixCommand * this)
     char sockettarget[PATH_MAX];
     const char *socketname;
 
-    this->start_timestamp = time(NULL);
     this->socket = -1;
     this->select_max = 0;
 
-    TAILQ_INIT(&this->commands);
-    TAILQ_INIT(&this->tasks);
     TAILQ_INIT(&this->clients);
 
     int check_dir = 0;
@@ -226,10 +258,11 @@ static void UnixCommandSetMaxFD(UnixCommand *this)
         }
     }
 }
+#endif
 
 static UnixClient *UnixClientAlloc(void)
 {
-    UnixClient *uclient = SCMalloc(sizeof(UnixClient));
+    UnixClient *uclient = SCCalloc(1, sizeof(UnixClient));
     if (unlikely(uclient == NULL)) {
         SCLogError("Can't allocate new client");
         return NULL;
@@ -251,6 +284,7 @@ static void UnixClientFree(UnixClient *c)
     }
 }
 
+#ifndef OS_WIN32
 /**
  * \brief Close the unix socket
  */
@@ -278,6 +312,11 @@ static void UnixCommandClose(UnixCommand  *this, int fd)
     UnixCommandSetMaxFD(this);
     UnixClientFree(item);
 }
+#endif
+
+#ifdef OS_WIN32
+static bool PipeWrite(UnixClient *client);
+#endif
 
 #define UNIX_PROTO_VERSION_LENGTH 200
 #define UNIX_PROTO_VERSION_V1 "0.1"
@@ -309,6 +348,10 @@ static int UnixCommandSendJSONToClient(UnixClient *client, json_t *js)
         MemBufferWriteString(client->mbuf, "\n");
     }
 
+#ifdef OS_WIN32
+    client->output_offset = 0;
+    return PipeWrite(client) ? 0 : -1;
+#else
     if (send(client->fd, (const char *)MEMBUFFER_BUFFER(client->mbuf),
                 MEMBUFFER_OFFSET(client->mbuf), MSG_NOSIGNAL) == -1)
     {
@@ -321,124 +364,74 @@ static int UnixCommandSendJSONToClient(UnixClient *client, json_t *js)
     SCLogDebug("sent message of size %"PRIuMAX" to client socket %d",
             (uintmax_t)MEMBUFFER_OFFSET(client->mbuf), client->fd);
     return 0;
+#endif
 }
 
-/**
- * \brief Accept a new client on unix socket
- *
- *  The function is called when a new user is detected
- *  in UnixMain(). It does the initial protocol negotiation
- *  with client.
- *
- * \retval 0 in case of error, 1 in case of success
- */
+static bool UnixCommandHandshake(UnixClient *client, const char *input, bool legacy)
+{
+    json_error_t error;
+    json_t *request = json_loads(input, 0, &error);
+    if (request == NULL) {
+        SCLogInfo("Invalid handshake at line %d: %s", error.line, error.text);
+        return false;
+    }
+
+    const char *version = json_string_value(json_object_get(request, "version"));
+    if (version != NULL && strcmp(version, UNIX_PROTO_VERSION) == 0) {
+        client->version = UNIX_PROTO_V2;
+    } else if (legacy && version != NULL && strcmp(version, UNIX_PROTO_VERSION_V1) == 0) {
+        client->version = UNIX_PROTO_V1;
+    } else {
+        SCLogInfo("Invalid command protocol version");
+        json_decref(request);
+        return false;
+    }
+    json_decref(request);
+
+    json_t *reply = json_pack("{s:s}", "return", "OK");
+    if (reply == NULL)
+        return false;
+    const bool success = UnixCommandSendJSONToClient(client, reply) == 0;
+    json_decref(reply);
+    return success;
+}
+
+#ifndef OS_WIN32
 static int UnixCommandAccept(UnixCommand *this)
 {
-    char buffer[UNIX_PROTO_VERSION_LENGTH + 1];
-    json_t *client_msg;
-    json_t *server_msg;
-    json_t *version;
-    json_error_t jerror;
-    int client;
-    int client_version;
-    ssize_t ret;
-    UnixClient *uclient = NULL;
-
-    /* accept client socket */
     socklen_t len = sizeof(this->client_addr);
-    client = accept(this->socket, (struct sockaddr *) &this->client_addr,
-                          &len);
-    if (client < 0) {
-        SCLogInfo("Unix socket: accept() error: %s",
-                  strerror(errno));
-        return 0;
-    }
-    SCLogDebug("Unix socket: client connection");
-
-    /* read client version */
-    buffer[sizeof(buffer)-1] = 0;
-    ret = recv(client, buffer, sizeof(buffer)-1, 0);
-    if (ret < 0) {
-        SCLogInfo("Command server: client doesn't send version");
-        close(client);
-        return 0;
-    }
-    if (ret >= (int)(sizeof(buffer)-1)) {
-        SCLogInfo("Command server: client message is too long, "
-                  "disconnect him.");
-        close(client);
-        return 0;
-    }
-    buffer[ret] = 0;
-
-    client_msg = json_loads(buffer, 0, &jerror);
-    if (client_msg == NULL) {
-        SCLogInfo("Invalid command, error on line %d: %s\n", jerror.line, jerror.text);
-        close(client);
+    int fd = accept(this->socket, (struct sockaddr *)&this->client_addr, &len);
+    if (fd < 0) {
+        SCLogInfo("Unix socket: accept() error: %s", strerror(errno));
         return 0;
     }
 
-    version = json_object_get(client_msg, "version");
-    if (!json_is_string(version)) {
-        SCLogInfo("error: version is not a string");
-        close(client);
-        json_decref(client_msg);
+    char buffer[UNIX_PROTO_VERSION_LENGTH + 1];
+    const ssize_t count = recv(fd, buffer, sizeof(buffer) - 1, 0);
+    if (count <= 0 || count >= (ssize_t)(sizeof(buffer) - 1)) {
+        close(fd);
+        return 0;
+    }
+    buffer[count] = '\0';
+
+    UnixClient *client = UnixClientAlloc();
+    if (client == NULL) {
+        close(fd);
+        return 0;
+    }
+    client->fd = fd;
+    if (!UnixCommandHandshake(client, buffer, true)) {
+        close(fd);
+        UnixClientFree(client);
         return 0;
     }
 
-    /* check client version */
-    if ((strcmp(json_string_value(version), UNIX_PROTO_VERSION) != 0)
-        && (strcmp(json_string_value(version), UNIX_PROTO_VERSION_V1) != 0)) {
-        SCLogInfo("Unix socket: invalid client version: \"%s\"",
-                json_string_value(version));
-        json_decref(client_msg);
-        close(client);
-        return 0;
-    } else {
-        SCLogDebug("Unix socket: client version: \"%s\"",
-                json_string_value(version));
-        if (strcmp(json_string_value(version), UNIX_PROTO_VERSION_V1) == 0) {
-            client_version = UNIX_PROTO_V1;
-        } else {
-            client_version = UNIX_PROTO_V2;
-        }
-    }
-
-    json_decref(client_msg);
-    /* send answer */
-    server_msg = json_object();
-    if (server_msg == NULL) {
-        close(client);
-        return 0;
-    }
-    json_object_set_new(server_msg, "return", json_string("OK"));
-
-    uclient = UnixClientAlloc();
-    if (unlikely(uclient == NULL)) {
-        json_decref(server_msg);
-        close(client);
-        return 0;
-    }
-    uclient->fd = client;
-    uclient->version = client_version;
-
-    if (UnixCommandSendJSONToClient(uclient, server_msg) != 0) {
-        SCLogWarning("Unable to send command");
-
-        UnixClientFree(uclient);
-        json_decref(server_msg);
-        close(client);
-        return 0;
-    }
-
-    json_decref(server_msg);
-
-    /* client connected */
-    SCLogDebug("Unix socket: client connected");
-    TAILQ_INSERT_TAIL(&this->clients, uclient, next);
+    TAILQ_INSERT_TAIL(&this->clients, client, next);
     UnixCommandSetMaxFD(this);
     return 1;
 }
+#endif
+
 
 static int UnixCommandBackgroundTasks(UnixCommand* this)
 {
@@ -463,7 +456,7 @@ static int UnixCommandBackgroundTasks(UnixCommand* this)
  *
  * \retval 0 in case of error, 1 in case of success
  */
-static int UnixCommandExecute(UnixCommand * this, char *command, UnixClient *client)
+static bool UnixCommandExecute(UnixCommand *this, const char *command, UnixClient *client)
 {
     int ret = 1;
     json_error_t error;
@@ -530,16 +523,16 @@ static int UnixCommandExecute(UnixCommand * this, char *command, UnixClient *cli
 
     json_decref(jsoncmd);
     json_decref(server_msg);
-    return ret;
+    return true;
 
 error_cmd:
     json_decref(jsoncmd);
 error:
     json_decref(server_msg);
-    UnixCommandClose(this, client->fd);
-    return 0;
+    return false;
 }
 
+#ifndef OS_WIN32
 static void UnixCommandRun(UnixCommand * this, UnixClient *client)
 {
     char buffer[4096];
@@ -620,7 +613,8 @@ static void UnixCommandRun(UnixCommand * this, UnixClient *client)
             return;
         }
     }
-    UnixCommandExecute(this, buffer, client);
+    if (!UnixCommandExecute(this, buffer, client))
+        UnixCommandClose(this, client->fd);
 }
 
 /**
@@ -681,6 +675,208 @@ static int UnixMain(UnixCommand * this)
 
     return 1;
 }
+#else
+static void PipeStartOperation(UnixClient *client, enum CommandPipeOperation operation)
+{
+    const HANDLE event = client->io.hEvent;
+    memset(&client->io, 0, sizeof(client->io));
+    client->io.hEvent = event;
+    ResetEvent(event);
+    client->operation = operation;
+}
+
+static bool PipeOperationStarted(UnixClient *client, BOOL completed)
+{
+    if (completed) {
+        SetEvent(client->io.hEvent);
+        return true;
+    }
+    return GetLastError() == ERROR_IO_PENDING;
+}
+
+static bool PipeAccept(UnixClient *client)
+{
+    client->version = 0;
+    client->input_size = 0;
+    PipeStartOperation(client, PIPE_ACCEPTING);
+    const BOOL connected = ConnectNamedPipe(client->pipe, &client->io);
+    client->already_connected = !connected && GetLastError() == ERROR_PIPE_CONNECTED;
+    return PipeOperationStarted(client, connected || client->already_connected);
+}
+
+static bool PipeWrite(UnixClient *client)
+{
+    const DWORD remaining = MEMBUFFER_OFFSET(client->mbuf) - client->output_offset;
+    PipeStartOperation(client, PIPE_WRITING);
+    return PipeOperationStarted(client,
+            WriteFile(client->pipe, MEMBUFFER_BUFFER(client->mbuf) + client->output_offset,
+                    remaining, NULL, &client->io));
+}
+
+static bool PipeReadFrame(UnixCommand *command, UnixClient *client)
+{
+    char *end = memchr(client->input, '\n', client->input_size);
+    if (end != NULL) {
+        const DWORD length = (DWORD)(end - client->input);
+        if (memchr(client->input, '\0', length) != NULL ||
+                (client->version == 0 && length >= UNIX_PROTO_VERSION_LENGTH)) {
+            return false;
+        }
+        *end = '\0';
+        const bool sent = client->version == 0
+                ? UnixCommandHandshake(client, client->input, false)
+                : UnixCommandExecute(command, client->input, client);
+        client->input_size -= length + 1;
+        memmove(client->input, end + 1, client->input_size);
+        return sent;
+    }
+
+    if (client->input_size == sizeof(client->input) ||
+            (client->version == 0 && client->input_size >= UNIX_PROTO_VERSION_LENGTH)) {
+        return false;
+    }
+    PipeStartOperation(client, PIPE_READING);
+    return PipeOperationStarted(client,
+            ReadFile(client->pipe, client->input + client->input_size,
+                    (DWORD)sizeof(client->input) - client->input_size, NULL, &client->io));
+}
+
+static bool PipeComplete(UnixCommand *command, UnixClient *client)
+{
+    DWORD count = 0;
+    if (!(client->operation == PIPE_ACCEPTING && client->already_connected) &&
+            !GetOverlappedResult(client->pipe, &client->io, &count, FALSE)) {
+        return false;
+    }
+
+    switch (client->operation) {
+        case PIPE_ACCEPTING:
+            return PipeReadFrame(command, client);
+        case PIPE_READING:
+            if (count == 0)
+                return false;
+            client->input_size += count;
+            return PipeReadFrame(command, client);
+        case PIPE_WRITING:
+            if (count == 0)
+                return false;
+            client->output_offset += count;
+            return client->output_offset < MEMBUFFER_OFFSET(client->mbuf)
+                    ? PipeWrite(client)
+                    : PipeReadFrame(command, client);
+    }
+    return false;
+}
+
+static void PipeCloseAll(UnixCommand *command)
+{
+    for (size_t i = 0; i < COMMAND_PIPE_INSTANCES; i++) {
+        UnixClient *client = command->pipes[i];
+        if (client == NULL)
+            continue;
+        if (client->pipe != INVALID_HANDLE_VALUE) {
+            DWORD ignored;
+            /* The OVERLAPPED and buffers must outlive cancellation. */
+            if (CancelIoEx(client->pipe, &client->io))
+                GetOverlappedResult(client->pipe, &client->io, &ignored, TRUE);
+            CloseHandle(client->pipe);
+        }
+        if (client->io.hEvent != NULL)
+            CloseHandle(client->io.hEvent);
+        UnixClientFree(client);
+        command->pipes[i] = NULL;
+    }
+}
+
+static int PipeNew(UnixCommand *command)
+{
+    const char *name = PIPE_TARGET;
+    if (SCConfGetNonNull("unix-command.filename", &name) != 1)
+        name = PIPE_TARGET;
+    if (strncasecmp(name, PIPE_PREFIX, sizeof(PIPE_PREFIX) - 1) != 0 ||
+            name[sizeof(PIPE_PREFIX) - 1] == '\0' ||
+            strpbrk(name + sizeof(PIPE_PREFIX) - 1, "\\/") != NULL) {
+        SCLogError("unix-command.filename must be a local named pipe such as %s", PIPE_TARGET);
+        return 0;
+    }
+
+    wchar_t path[256];
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, path, ARRAY_SIZE(path)) == 0) {
+        SCLogError("Invalid command pipe name");
+        return 0;
+    }
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    /* A protected DACL grants access only to LocalSystem and Administrators. */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &descriptor, NULL)) {
+        SCLogError("Unable to create command pipe security descriptor: %lu", GetLastError());
+        return 0;
+    }
+
+    SECURITY_ATTRIBUTES security = {
+        .nLength = sizeof(security),
+        .lpSecurityDescriptor = descriptor,
+        .bInheritHandle = FALSE,
+    };
+    bool ready = true;
+    for (size_t i = 0; i < COMMAND_PIPE_INSTANCES; i++) {
+        UnixClient *client = UnixClientAlloc();
+        if (client == NULL) {
+            ready = false;
+            break;
+        }
+        command->pipes[i] = client;
+        const DWORD access = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+                (i == 0 ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0);
+        client->pipe = CreateNamedPipeW(path, access,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                COMMAND_PIPE_INSTANCES, CLIENT_BUFFER_SIZE, CLIENT_BUFFER_SIZE, 0, &security);
+        if (client->pipe == INVALID_HANDLE_VALUE ||
+                (client->io.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL)) == NULL ||
+                !PipeAccept(client)) {
+            SCLogError("Unable to listen on command pipe %s: %lu", name, GetLastError());
+            ready = false;
+            break;
+        }
+    }
+    LocalFree(descriptor);
+    if (!ready) {
+        PipeCloseAll(command);
+        return 0;
+    }
+    SCLogInfo("command pipe '%s'", name);
+    return 1;
+}
+
+static int PipeMain(UnixCommand *command)
+{
+    if (suricata_ctl_flags & SURICATA_STOP) {
+        Sleep(200);
+        return 1;
+    }
+
+    HANDLE events[COMMAND_PIPE_INSTANCES];
+    for (size_t i = 0; i < COMMAND_PIPE_INSTANCES; i++)
+        events[i] = command->pipes[i]->io.hEvent;
+    const DWORD ready = WaitForMultipleObjects(ARRAY_SIZE(events), events, FALSE, 200);
+    if (ready == WAIT_TIMEOUT)
+        return 1;
+    if (ready >= WAIT_OBJECT_0 + ARRAY_SIZE(events)) {
+        SCLogError("Command pipe wait failed: %lu", GetLastError());
+        return 0;
+    }
+    UnixClient *client = command->pipes[ready - WAIT_OBJECT_0];
+    if (PipeComplete(command, client))
+        return 1;
+
+    DisconnectNamedPipe(client->pipe);
+    if (!PipeAccept(client)) {
+        SCLogError("Unable to accept a command pipe connection: %lu", GetLastError());
+        return 0;
+    }
+    return 1;
+}
+#endif
 
 static TmEcode UnixManagerShutdownCommand(json_t *cmd,
                                    json_t *server_msg, void *data)
@@ -1067,15 +1263,23 @@ TmEcode UnixManagerRegisterBackgroundTask(TmEcode (*Func)(void *),
 
 int UnixManagerInit(void)
 {
-    if (UnixNew(&command) == 0) {
+    command.start_timestamp = time(NULL);
+    TAILQ_INIT(&command.commands);
+    TAILQ_INIT(&command.tasks);
+#ifdef OS_WIN32
+    const int ready = PipeNew(&command);
+#else
+    const int ready = UnixNew(&command);
+#endif
+    if (!ready) {
         int failure_fatal = 0;
         if (SCConfGetBool("engine.init-failure-fatal", &failure_fatal) != 1) {
             SCLogDebug("ConfGetBool could not load the value.");
         }
         if (failure_fatal) {
-            FatalError("Unable to create unix command socket");
+            FatalError("Unable to create command endpoint");
         } else {
-            SCLogWarning("Unable to create unix command socket");
+            SCLogWarning("Unable to create command endpoint");
             return -1;
         }
     }
@@ -1164,17 +1368,24 @@ static TmEcode UnixManager(ThreadVars *th_v, void *thread_data)
     TmThreadsSetFlag(th_v, THV_INIT_DONE | THV_RUNNING);
 
     while (1) {
+#ifdef OS_WIN32
+        int ret = PipeMain(&command);
+#else
         int ret = UnixMain(&command);
+#endif
         if (ret == 0) {
-            SCLogError("Fatal error on unix socket");
+            SCLogError("Fatal error on command endpoint");
         }
 
         if ((ret == 0) || (TmThreadsCheckFlag(th_v, THV_KILL))) {
+#ifdef OS_WIN32
+            PipeCloseAll(&command);
+#else
             UnixClient *item;
             UnixClient *titem;
             TAILQ_FOREACH_SAFE(item, &(&command)->clients, next, titem) {
                 close(item->fd);
-                SCFree(item);
+                UnixClientFree(item);
             }
 
             /* Close the socket and remove the socket file.
@@ -1194,6 +1405,7 @@ static TmEcode UnixManager(ThreadVars *th_v, void *thread_data)
                 }
                 SCLogInfo("unix socket '%s' closed", command.sockettarget);
             }
+#endif
 
             StatsSyncCounters(&th_v->stats);
             break;
@@ -1240,11 +1452,13 @@ void UnixManagerThreadSpawnNonRunmode(const bool unix_socket)
             UnixManagerRegisterCommand("iface-stat", LiveDeviceIfaceStat, NULL,
                     UNIX_CMD_TAKE_ARGS);
             UnixManagerRegisterCommand("iface-list", LiveDeviceIfaceList, NULL, 0);
+#ifndef OS_WIN32
             UnixManagerRegisterCommand("iface-bypassed-stat",
                                        LiveDeviceGetBypassedStats, NULL, 0);
             /* For backward compatibility */
             UnixManagerRegisterCommand("ebpf-bypassed-stat",
                                        LiveDeviceGetBypassedStats, NULL, 0);
+#endif
             UnixManagerThreadSpawn(0);
         }
     }
@@ -1293,7 +1507,7 @@ again:
     SCMutexUnlock(&tv_root_lock);
 }
 
-#else /* BUILD_UNIX_SOCKET */
+#else /* HAVE_COMMAND_TRANSPORT */
 
 void UnixManagerThreadSpawn(int mode)
 {
@@ -1308,16 +1522,16 @@ void UnixManagerThreadSpawnNonRunmode(const bool unix_socket_enabled)
 {
 }
 
-#endif /* BUILD_UNIX_SOCKET */
+#endif /* HAVE_COMMAND_TRANSPORT */
 
 void TmModuleUnixManagerRegister (void)
 {
-#if defined(BUILD_UNIX_SOCKET) && defined(HAVE_SYS_UN_H) && defined(HAVE_SYS_STAT_H) && defined(HAVE_SYS_TYPES_H)
+#ifdef HAVE_COMMAND_TRANSPORT
     tmm_modules[TMM_UNIXMANAGER].name = "UnixManager";
     tmm_modules[TMM_UNIXMANAGER].ThreadInit = UnixManagerThreadInit;
     tmm_modules[TMM_UNIXMANAGER].ThreadDeinit = UnixManagerThreadDeinit;
     tmm_modules[TMM_UNIXMANAGER].Management = UnixManager;
     tmm_modules[TMM_UNIXMANAGER].cap_flags = 0;
     tmm_modules[TMM_UNIXMANAGER].flags = TM_FLAG_COMMAND_TM;
-#endif /* BUILD_UNIX_SOCKET */
+#endif /* HAVE_COMMAND_TRANSPORT */
 }

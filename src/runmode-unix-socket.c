@@ -598,7 +598,7 @@ TmEcode UnixSocketPcapFile(TmEcode tm, struct timespec *last_processed)
     return TM_ECODE_FAILED;
 }
 
-#ifdef BUILD_UNIX_SOCKET
+#ifdef HAVE_COMMAND_TRANSPORT
 /**
  * \brief Command to add data to a dataset
  *
@@ -1752,7 +1752,7 @@ TmEcode UnixSocketGetFlowStatsById(json_t *cmd, json_t *answer, void *data)
     json_object_set_new(answer, "message", flow_info);
     SCReturnInt(TM_ECODE_OK);
 }
-#endif /* BUILD_UNIX_SOCKET */
+#endif /* HAVE_COMMAND_TRANSPORT */
 
 #ifdef BUILD_UNIX_SOCKET
 /**

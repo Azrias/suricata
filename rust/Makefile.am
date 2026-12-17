@@ -94,8 +94,8 @@ all-local: Cargo.toml ffi/Cargo.toml
 
 install-exec-local:
 	install -d -m 0755 "$(DESTDIR)$(bindir)"
-	install -m 0755 $(RUST_SURICATA_LIBDIR)/suricatasc "$(DESTDIR)$(bindir)/suricatasc"
-	install -m 0755 $(RUST_SURICATA_LIBDIR)/suricatactl "$(DESTDIR)$(bindir)/suricatactl"
+	install -m 0755 $(RUST_SURICATA_LIBDIR)/suricatasc$(EXEEXT) "$(DESTDIR)$(bindir)/suricatasc$(EXEEXT)"
+	install -m 0755 $(RUST_SURICATA_LIBDIR)/suricatactl$(EXEEXT) "$(DESTDIR)$(bindir)/suricatactl$(EXEEXT)"
 
 install-library:
 	$(MKDIR_P) "$(DESTDIR)$(libdir)"
@@ -103,8 +103,8 @@ install-library:
 
 uninstall-local:
 	rm -f "$(DESTDIR)$(libdir)/$(RUST_SURICATA_LIBNAME)"
-	rm -f "$(DESTDIR)$(bindir)/suricatasc"
-	rm -f "$(DESTDIR)$(bindir)/suricatactl"
+	rm -f "$(DESTDIR)$(bindir)/suricatasc$(EXEEXT)"
+	rm -f "$(DESTDIR)$(bindir)/suricatactl$(EXEEXT)"
 
 clean-local:
 	rm -rf target gen

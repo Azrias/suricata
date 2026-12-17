@@ -39,6 +39,7 @@
 
 #include "tm-threads.h"
 #include "util-privs.h"
+#include "unix-manager.h"
 
 /* Time interval for syncing the local counters with the global ones */
 #define STATS_WUT_TTS 3
@@ -907,7 +908,7 @@ static int StatsOutput(ThreadVars *tv)
     return 1;
 }
 
-#ifdef BUILD_UNIX_SOCKET
+#ifdef HAVE_COMMAND_TRANSPORT
 /** \brief callback for getting stats into unix socket
  */
 TmEcode StatsOutputCounterSocket(json_t *cmd,
@@ -932,7 +933,7 @@ TmEcode StatsOutputCounterSocket(json_t *cmd,
     json_object_set_new(answer, "message", message);
     return r;
 }
-#endif /* BUILD_UNIX_SOCKET */
+#endif /* HAVE_COMMAND_TRANSPORT */
 
 static void StatsLogSummary(void)
 {

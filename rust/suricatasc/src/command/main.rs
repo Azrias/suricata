@@ -1,14 +1,24 @@
 // SPDX-FileCopyrightText: Copyright 2023 Open Information Security Foundation
 // SPDX-License-Identifier: GPL-2.0-only
 
-use crate::unix::client::{Client, ClientError, Response};
-use crate::unix::commands::CommandParser;
-use crate::unix::commands::Commands;
-use crate::unix::rustyprompt::RustyPrompt;
+use crate::command::client::{Client, ClientError, Response};
+use crate::command::commands::CommandParser;
+use crate::command::commands::Commands;
+use crate::command::rustyprompt::RustyPrompt;
 use clap::Parser;
 use serde_json::json;
 
-const DEFAULT_SC_PATH: &str = "/var/run/suricata/suricata-command.socket";
+#[cfg(unix)]
+fn default_endpoint() -> String {
+    option_env!("LOCALSTATEDIR")
+        .map(|dir| format!("{dir}/suricata-command.socket"))
+        .unwrap_or_else(|| "/var/run/suricata/suricata-command.socket".into())
+}
+
+#[cfg(windows)]
+fn default_endpoint() -> String {
+    r"\\.\pipe\suricata-command".into()
+}
 
 #[derive(Parser, Debug)]
 struct Args {
@@ -20,32 +30,23 @@ struct Args {
     #[arg(long, short)]
     command: Option<String>,
 
-    /// Optional path to Suricata unix socket
+    /// Optional path to the Suricata command endpoint
     socket: Option<String>,
 }
 
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let localstatedir = option_env!("LOCALSTATEDIR");
-
     let args = Args::parse();
-
-    let socket_filename = if let Some(filename) = args.socket {
-        filename.to_string()
-    } else if let Some(localstatedir) = localstatedir {
-        format!("{localstatedir}/suricata-command.socket")
-    } else {
-        DEFAULT_SC_PATH.to_string()
-    };
+    let socket_filename = args.socket.unwrap_or_else(default_endpoint);
 
     let verbose = args.verbose;
     if verbose {
-        println!("Using Suricata command socket: {}", socket_filename);
+        println!("Using Suricata command endpoint: {}", socket_filename);
     }
 
     let client = match Client::connect(&socket_filename, verbose) {
         Ok(client) => client,
         Err(err) => {
-            eprintln!("Unable to connect socket to {}: {}", socket_filename, err);
+            eprintln!("Unable to connect to {}: {}", socket_filename, err);
             std::process::exit(1);
         }
     };

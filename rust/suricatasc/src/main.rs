@@ -6,15 +6,8 @@
 #![allow(clippy::let_and_return)]
 #![allow(clippy::uninlined_format_args)]
 
-#[cfg(not(target_os = "windows"))]
-mod unix;
+mod command;
 
-#[cfg(not(target_os = "windows"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    crate::unix::main::main()
-}
-
-#[cfg(target_os = "windows")]
-fn main() {
-    println!("suricatasc is not supported on Windows");
+    crate::command::main::main()
 }

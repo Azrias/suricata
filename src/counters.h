@@ -171,7 +171,7 @@ void StatsThreadCleanup(StatsThreadContext *);
 void StatsSyncCounters(StatsThreadContext *);
 void StatsSyncCountersIfSignalled(StatsThreadContext *);
 
-#ifdef BUILD_UNIX_SOCKET
+#if defined(BUILD_UNIX_SOCKET) || defined(OS_WIN32)
 TmEcode StatsOutputCounterSocket(json_t *cmd,
                                  json_t *answer, void *data);
 #endif

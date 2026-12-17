@@ -365,7 +365,7 @@ int LiveDeviceListClean(void)
     SCReturnInt(TM_ECODE_OK);
 }
 
-#ifdef BUILD_UNIX_SOCKET
+#if defined(BUILD_UNIX_SOCKET) || defined(OS_WIN32)
 TmEcode LiveDeviceIfaceStat(json_t *cmd, json_t *answer, void *data)
 {
     SCEnter();
@@ -437,7 +437,7 @@ TmEcode LiveDeviceIfaceList(json_t *cmd, json_t *answer, void *data)
     SCReturnInt(TM_ECODE_OK);
 }
 
-#endif /* BUILD_UNIX_SOCKET */
+#endif
 
 static LiveDevice **g_livedev_array = NULL;
 static int g_livedev_array_size = 0;

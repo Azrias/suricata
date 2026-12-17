@@ -5,8 +5,43 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use thiserror::Error;
+
+#[cfg(windows)]
+use std::fs::File as Stream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Stream;
+
+#[cfg(unix)]
+fn connect(endpoint: &str) -> std::io::Result<Stream> {
+    Stream::connect(endpoint)
+}
+
+#[cfg(windows)]
+fn connect(endpoint: &str) -> std::io::Result<Stream> {
+    use std::{fs::OpenOptions, io, os::windows::fs::OpenOptionsExt};
+
+    const LOCAL_PIPE_PREFIX: &str = r"\\.\pipe\";
+    const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+    let local = endpoint
+        .get(..LOCAL_PIPE_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(LOCAL_PIPE_PREFIX));
+    if !local
+        || endpoint.len() == LOCAL_PIPE_PREFIX.len()
+        || endpoint[LOCAL_PIPE_PREFIX.len()..].contains(['\\', '/'])
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a local named pipe",
+        ));
+    }
+
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(endpoint)
+}
 
 #[derive(Debug, Error)]
 pub enum ClientError {
@@ -20,7 +55,7 @@ pub enum ClientError {
 
 pub struct Client {
     filename: String,
-    socket: UnixStream,
+    stream: BufReader<Stream>,
 
     // If set, the client will print to stdout the messages sent and
     // received. Primarily useful when running with the interactive
@@ -31,10 +66,10 @@ pub struct Client {
 impl Client {
     pub fn connect<T: AsRef<str>>(filename: T, verbose: bool) -> Result<Self, ClientError> {
         let filename = filename.as_ref().to_string();
-        let socket = UnixStream::connect(&filename)?;
+        let stream = BufReader::new(connect(&filename)?);
         let mut client = Self {
             filename,
-            socket,
+            stream,
             verbose,
         };
         client.handshake()?;
@@ -43,9 +78,9 @@ impl Client {
 
     pub fn reconnect(&mut self) -> Result<(), ClientError> {
         if self.verbose {
-            println!("Reconnecting to socket: {}", self.filename);
+            println!("Reconnecting to command endpoint: {}", self.filename);
         }
-        self.socket = UnixStream::connect(&self.filename)?;
+        self.stream = BufReader::new(connect(&self.filename)?);
         self.handshake()?;
         Ok(())
     }
@@ -65,24 +100,23 @@ impl Client {
             println!("SND: {}", encoded);
         }
         encoded.push('\n');
-        self.socket.write_all(encoded.as_bytes())?;
+        self.stream.get_mut().write_all(encoded.as_bytes())?;
         Ok(())
     }
 
     /// Read a line of data from the client.
     ///
     /// An empty line means the server has disconnected.
-    pub fn read_line(&self) -> Result<String, ClientError> {
-        let mut reader = BufReader::new(&self.socket);
+    pub fn read_line(&mut self) -> Result<String, ClientError> {
         let mut response = String::new();
-        reader.read_line(&mut response)?;
+        self.stream.read_line(&mut response)?;
         if self.verbose {
             println!("RCV: {}", response.trim_end());
         }
         Ok(response)
     }
 
-    pub fn read(&self) -> Result<serde_json::Value, ClientError> {
+    pub fn read(&mut self) -> Result<serde_json::Value, ClientError> {
         let line = self.read_line()?;
         if line.is_empty() {
             return Err(ClientError::Closed);

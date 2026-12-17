@@ -1,27 +1,39 @@
-Interacting via Unix Socket
-===========================
+Interacting via a Local Command Endpoint
+========================================
 
 Introduction
 ------------
 
-Suricata can listen to a unix socket and accept commands from the user. The
-exchange protocol is JSON-based and the format of the message is generic.
+Suricata accepts commands over a UNIX socket or, on Windows, a local named
+pipe. Both transports use the same JSON command protocol.
 
 An application called ``suricatasc`` is provided and installed
 automatically when installing/updating Suricata.
 
-The unix socket is always enabled by default.
-
-The creation of the socket is managed by setting enabled to 'yes' or 'auto'
-under unix-command in Suricata YAML configuration file: ::
+On UNIX, ``auto`` enables the socket in live capture modes. Set ``enabled``
+to ``yes`` under ``unix-command`` to enable it explicitly. ::
 
   unix-command:
     enabled: yes
     #filename: custom.socket # use this to specify an alternate file
 
-The ``filename`` variable can be used to set an alternate socket
-filename. The filename is always relative to the local state base
-directory.
+On UNIX, a relative ``filename`` is resolved under the local state directory.
+
+On Windows, set ``unix-command.enabled`` to ``yes`` to enable the named
+pipe. The default pipe is ``\\.\pipe\suricata-command``. To override it,
+set ``unix-command.filename`` to a full local pipe name. Use single quotes in
+YAML to preserve backslashes. ::
+
+  unix-command:
+    enabled: yes
+    filename: '\\.\pipe\suricata-custom'
+
+Run ``suricatasc.exe -c version`` from an elevated shell to query the
+default pipe. Pass a custom pipe name as the optional positional endpoint
+argument. Windows permits LocalSystem and elevated local Administrators to
+connect. The pipe accepts local connections using protocol version 0.2.
+Use ``suricatasc -c command-list`` to see which commands the running build
+supports.
 
 Clients are implemented for some programming languages and can be used as code
 example to write custom scripts:

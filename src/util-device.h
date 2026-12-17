@@ -68,9 +68,11 @@ LiveDevice *LiveDeviceForEach(LiveDevice **ldev, LiveDevice **ndev);
 
 void LiveDeviceFinalize(void);
 
-#ifdef BUILD_UNIX_SOCKET
+#if defined(BUILD_UNIX_SOCKET) || defined(OS_WIN32)
 TmEcode LiveDeviceIfaceStat(json_t *cmd, json_t *server_msg, void *data);
 TmEcode LiveDeviceIfaceList(json_t *cmd, json_t *server_msg, void *data);
+#endif
+#ifdef BUILD_UNIX_SOCKET
 TmEcode LiveDeviceGetBypassedStats(json_t *cmd, json_t *answer, void *data);
 #endif
 

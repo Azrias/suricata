@@ -3,7 +3,7 @@
 
 // A prompt built on Rustyline.
 
-use crate::unix::commands::Commands;
+use crate::command::commands::Commands;
 use rustyline::completion::Completer;
 use rustyline::completion::Pair;
 use rustyline::error::ReadlineError;

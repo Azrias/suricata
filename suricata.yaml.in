@@ -1447,15 +1447,13 @@ host-mode: auto
 # packet size (MTU + hardware header) on your system.
 #default-packet-size: 1514
 
-# Unix command socket that can be used to pass commands to Suricata.
-# An external tool can then connect to get information from Suricata
-# or trigger some modifications of the engine. Set enabled to yes
-# to activate the feature. In auto mode, the feature will only be
-# activated in live capture mode. You can use the filename variable to set
-# the file name of the socket.
+# Local command endpoint for suricatasc. On UNIX, auto enables the socket
+# in live capture mode. On Windows, set enabled to yes to open a local
+# named pipe for LocalSystem and elevated local Administrators.
 unix-command:
   enabled: auto
   #filename: custom.socket
+  # Windows alternative: filename: '\\.\pipe\suricata-custom'
 
 # Magic file. The extension .mgc is added to the value here.
 #magic-file: /usr/share/file/magic

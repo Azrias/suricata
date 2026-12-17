@@ -14,7 +14,9 @@ Suricata socket control tool
 SOCKET
 ------
 
-Optional path to Suricata unix socket
+Optional path to the Suricata UNIX socket or local Windows named pipe.
+On Windows, the default is ``\\.\pipe\suricata-command`` and Suricata
+must enable the endpoint explicitly in its configuration.
 
 OPTIONS
 -------
@@ -38,6 +40,8 @@ COMMANDS
 
 PCAP MODE COMMANDS
 -------------------
+
+These commands are available in the UNIX socket PCAP run mode.
 
 .. include:: ../partials/commands-pcap-sc.rst
 

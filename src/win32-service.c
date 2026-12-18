@@ -134,8 +134,6 @@ static char **service_argv = NULL;
 
 static int service_initialized = 0;
 
-int main(int argc, char **argv);
-
 /**
  * \brief Detect if running as service or console app
  */
@@ -246,7 +244,7 @@ static void WINAPI SCServiceMain(uint32_t argc, char** argv)
     SCLogInfo("Entering main function...");
 
     /* suricata initialization -> main loop -> uninitialization */
-    main(service_argc, service_argv);
+    SuricataMain(service_argc, service_argv);
 
     SCLogInfo("Leaving main function.");
 

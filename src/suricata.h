@@ -226,6 +226,7 @@ void SCEnableDefaultSignalHandlers(void);
 int SuriHasSigFile(void);
 
 void SuricataPreInit(const char *progname);
+int SuricataMain(int argc, char **argv);
 void SuricataInit(void);
 void SuricataPostInit(void);
 void SuricataMainLoop(void);

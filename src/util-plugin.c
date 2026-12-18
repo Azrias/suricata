@@ -30,7 +30,13 @@
 #include "detect-engine-register.h"
 #include "output-eve.h"
 
+#ifdef OS_WIN32
+#include <windows.h>
+#define PLUGIN_SUFFIX ".dll"
+#else
 #include <dlfcn.h>
+#define PLUGIN_SUFFIX ".so"
+#endif
 
 typedef struct PluginListNode_ {
     SCPlugin *plugin;
@@ -76,26 +82,49 @@ bool RegisterPlugin(SCPlugin *plugin, void *lib)
     return true;
 }
 
+static void ClosePlugin(void *lib)
+{
+#ifdef OS_WIN32
+    FreeLibrary((HMODULE)lib);
+#else
+    dlclose(lib);
+#endif
+}
+
 static void InitPlugin(const char *path)
 {
+#ifdef OS_WIN32
+    char full_path[PATH_MAX];
+    DWORD length = GetFullPathNameA(path, sizeof(full_path), full_path, NULL);
+    if (length == 0 || length >= sizeof(full_path)) {
+        SCLogNotice("Failed to resolve plugin path: %s", path);
+        return;
+    }
+    void *lib = LoadLibraryExA(full_path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                                                      LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (lib == NULL) {
+        SCLogNotice("Failed to open %s as a plugin: Windows error %lu", path, GetLastError());
+        return;
+    }
+    FARPROC symbol = GetProcAddress((HMODULE)lib, "SCPluginRegister");
+    SCPluginRegisterFunc plugin_register = (SCPluginRegisterFunc)(void (*)(void))symbol;
+#else
     void *lib = dlopen(path, RTLD_NOW);
     if (lib == NULL) {
         SCLogNotice("Failed to open %s as a plugin: %s", path, dlerror());
-    } else {
-        SCLogNotice("Loading plugin %s", path);
-
-        SCPluginRegisterFunc plugin_register = dlsym(lib, "SCPluginRegister");
-        if (plugin_register == NULL) {
-            SCLogError("Plugin does not export SCPluginRegister function: %s", path);
-            dlclose(lib);
-            return;
-        }
-
-        if (!RegisterPlugin(plugin_register(), lib)) {
-            SCLogError("Plugin registration failed: %s", path);
-            dlclose(lib);
-            return;
-        }
+        return;
+    }
+    SCPluginRegisterFunc plugin_register = dlsym(lib, "SCPluginRegister");
+#endif
+    SCLogNotice("Loading plugin %s", path);
+    if (plugin_register == NULL) {
+        SCLogError("Plugin does not export SCPluginRegister function: %s", path);
+        ClosePlugin(lib);
+        return;
+    }
+    if (!RegisterPlugin(plugin_register(), lib)) {
+        SCLogError("Plugin registration failed: %s", path);
+        ClosePlugin(lib);
     }
 }
 
@@ -116,10 +145,17 @@ static void LoadPluginsFromPath(const char *plugin_path)
         struct dirent *entry = NULL;
         char path[PATH_MAX];
         while ((entry = readdir(dir)) != NULL) {
-            if (strstr(entry->d_name, ".so") != NULL) {
-                snprintf(path, sizeof(path), "%s/%s", plugin_path, entry->d_name);
+#ifdef OS_WIN32
+            const char *suffix = strrchr(entry->d_name, '.');
+            if (suffix == NULL || strcasecmp(suffix, PLUGIN_SUFFIX) != 0)
+                continue;
+#else
+            if (strstr(entry->d_name, PLUGIN_SUFFIX) == NULL)
+                continue;
+#endif
+            int length = snprintf(path, sizeof(path), "%s/%s", plugin_path, entry->d_name);
+            if (length >= 0 && (size_t)length < sizeof(path))
                 InitPlugin(path);
-            }
         }
         closedir(dir);
     } else {

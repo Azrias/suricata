@@ -257,6 +257,13 @@
     enable_systemd="no"
     e_magic_file=""
     e_magic_file_comment="#"
+    AC_ARG_ENABLE([shared-engine],
+        [AS_HELP_STRING([--enable-shared-engine],
+            [Link the CLI to a shared Suricata library with static third-party dependencies])],
+        [], [enable_shared_engine=no])
+    suricata_platform_cflags=""
+    suricata_plugin_lib="-lsuricata"
+    mingw_shared_engine=no
     case "$host" in
         *-*-*freebsd*)
             CFLAGS="${CFLAGS} -DOS_FREEBSD"
@@ -278,6 +285,7 @@
         *-*-linux*)
             # Always compile with -fPIC on Linux for shared library support.
             CFLAGS="${CFLAGS} -fPIC -DOS_LINUX"
+            suricata_platform_cflags="-DOS_LINUX"
             RUST_LDADD="-ldl -lrt -lm"
             can_build_shared_library="yes"
             AC_DEFINE([SYSTEMD_NOTIFY], [1], [make Suricata notify systemd on startup])
@@ -289,6 +297,18 @@
             AC_DEFINE([HAVE_NON_POSIX_MKDIR], [1], [mkdir is not POSIX compliant: single arg])
             RUST_LDADD=" -lws2_32 -liphlpapi -lwbemuuid -lOle32 -lOleAut32 -lUuid -luserenv -lshell32 -ladvapi32 -lgcc_eh -lbcrypt -lntdll"
             TRY_WPCAP="yes"
+            if test "x$enable_shared_engine" = "xyes"; then
+                case "$host" in
+                    *-*-mingw32*)
+                        can_build_shared_library=yes
+                        mingw_shared_engine=yes
+                        TRY_WPCAP=no
+                        suricata_platform_cflags="-DOS_WIN32 -DPCRE2_STATIC -DYAML_DECLARE_STATIC"
+                        suricata_plugin_lib="-l:libsuricata.dll.a"
+                        CPPFLAGS="$CPPFLAGS -DPCRE2_STATIC -DYAML_DECLARE_STATIC"
+                        ;;
+                esac
+            fi
             ;;
         *-*-cygwin)
             WINDOWS_PATH="yes"
@@ -302,6 +322,17 @@
             AC_MSG_WARN([unsupported OS this may or may not work])
             ;;
     esac
+
+    if test "x$enable_shared_engine" = "xyes"; then
+        if test "x$can_build_shared_library" != "xyes" || test "x$enable_shared" != "xyes"; then
+            AC_MSG_ERROR([--enable-shared-engine requires shared-library support on Linux or MinGW])
+        fi
+    fi
+    AM_CONDITIONAL([SHARED_ENGINE], [test "x$enable_shared_engine" = "xyes"])
+    AM_CONDITIONAL([MINGW_SHARED_ENGINE], [test "x$mingw_shared_engine" = "xyes"])
+    AC_SUBST([enable_shared_engine])
+    AC_SUBST([suricata_platform_cflags])
+    AC_SUBST([suricata_plugin_lib])
     AC_MSG_RESULT(ok)
 
     # check if our target supports c11
@@ -424,7 +455,11 @@
             has_rdynamic=no
         ])
 
-    if test "x$has_rdynamic" = "xyes"; then
+    if test "x$mingw_shared_engine" = "xyes"; then
+        LDFLAGS="${TMPLDFLAGS}"
+        plugin_support=yes
+        AC_DEFINE([HAVE_PLUGINS], [1], [Plugin support])
+    elif test "x$has_rdynamic" = "xyes"; then
         plugin_support=yes
         AC_DEFINE([HAVE_PLUGINS], [1], [Plugin support])
     else
@@ -1250,7 +1285,15 @@
         PCAP_LIB_NAME="pcap"
     fi
 
-    PKG_CHECK_MODULES([PCAP],libpcap,[CPPFLAGS="${CPPFLAGS} ${PCAP_CFLAGS}" LIBS="${LIBS} ${PCAP_LIBS}" with_pkgconfig_pcap=yes],[with_pkgconfig_pcap=no])
+    if test "x$enable_shared_engine" = "xyes"; then
+        PKG_CHECK_MODULES_STATIC([PCAP], [libpcap], [with_pkgconfig_pcap=yes], [with_pkgconfig_pcap=no])
+    else
+        PKG_CHECK_MODULES([PCAP], [libpcap], [with_pkgconfig_pcap=yes], [with_pkgconfig_pcap=no])
+    fi
+    if test "$with_pkgconfig_pcap" = "yes"; then
+        CPPFLAGS="${CPPFLAGS} ${PCAP_CFLAGS}"
+        LIBS="${LIBS} ${PCAP_LIBS}"
+    fi
     if test "$with_pkgconfig_pcap" != "yes"; then
         AC_PATH_PROG(HAVE_PCAP_CONFIG, pcap-config, "no")
         if test "$HAVE_PCAP_CONFIG" = "no" -o "x$cross_compiling" = "xyes"; then
@@ -2578,6 +2621,7 @@ AC_CONFIG_FILES(suricata.yaml etc/Makefile etc/suricata.logrotate etc/suricata.s
 AC_CONFIG_FILES(python/Makefile python/suricata/config/defaults.py)
 AC_CONFIG_FILES(ebpf/Makefile)
 AC_CONFIG_FILES(libsuricata-config)
+AC_CONFIG_FILES(src/suricata.pc)
 AC_CONFIG_FILES(examples/plugins/c-json-filetype/Makefile)
 AC_CONFIG_FILES(examples/plugins/c-custom-loggers/Makefile)
 AC_CONFIG_FILES(examples/plugins/ci-capture/Makefile)

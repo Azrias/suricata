@@ -1,5 +1,10 @@
 # Example Plugins
 
+## eve-file
+
+A standalone EVE filetype plugin built against an installed Suricata shared
+engine using `pkg-config`. It appends EVE JSON records to a file.
+
 ## c-json-filetype
 
 An example plugin of an EVE/JSON filetype plugin. This type of plugin

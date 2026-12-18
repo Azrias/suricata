@@ -1,0 +1,10 @@
+prefix=@prefix@
+exec_prefix=@exec_prefix@
+libdir=@libdir@
+includedir=@includedir@
+
+Name: Suricata
+Description: Suricata shared engine and plugin headers
+Version: @PACKAGE_VERSION@
+Libs: -L${libdir} @suricata_plugin_lib@
+Cflags: -I${includedir}/suricata -DHAVE_CONFIG_H @suricata_platform_cflags@

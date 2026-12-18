@@ -44,7 +44,10 @@ done
 # If --static wasn't provided, use the static library if the shared
 # library is not available.
 if [ "$use_static" = "no" ]; then
-    if ! test -e "$libdir/libsuricata.so"; then
+    if [ "@enable_shared_engine@" = "yes" ]; then
+        lib="@suricata_plugin_lib@"
+        LIBS=""
+    elif ! test -e "$libdir/libsuricata.so"; then
         lib="$static_lib"
     fi
 fi
@@ -52,7 +55,7 @@ fi
 output=""
 
 if [ "$show_cflags" = "yes" ]; then
-    output="${output} -DHAVE_CONFIG_H -I$includedir/suricata"
+    output="${output} -DHAVE_CONFIG_H -I$includedir/suricata @suricata_platform_cflags@"
 fi
 
 if [ "$show_libs" = "yes" ]; then
